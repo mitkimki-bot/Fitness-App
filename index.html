@@ -614,7 +614,8 @@ function renderKoerper() {
       <div><span>Inneres Fett</span><b>${fmt(l.viszeral_fett)}</b><span>Level</span></div>
       <div class="full muted small">Stand ${fmtDatum(l.datum)}${delta}</div></div>` : '<div class="card empty muted">Noch keine Messungen.</div>'}
     ${mitCharts ? `<div class="card"><div class="chartbox"><canvas id="kc1"></canvas></div></div>
-      <div class="card"><div class="chartbox"><canvas id="kc2"></canvas></div></div>` : ''}
+      <div class="card"><div class="chartbox"><canvas id="kc2"></canvas></div></div>
+      <div class="card"><div class="chartbox"><canvas id="kc3"></canvas></div></div>` : ''}
     ${S.koerper.length ? `<div class="card list">${S.koerper.map(k => `<div class="item" data-id="${k.id}"><div><b>${fmtDatum(k.datum)}</b>
       <div class="muted small">${fmt(k.gewicht_kg)} kg · Muskel ${fmt(k.muskel_pct)} % · Fett ${fmt(k.fett_pct)} % · Inneres Fett ${fmt(k.viszeral_fett)}</div>
       ${k.notiz ? `<div class="muted small">${esc(k.notiz)}</div>` : ''}</div><button class="ghost small">Bearbeiten</button></div>`).join('')}</div>` : ''}`);
@@ -625,9 +626,11 @@ function renderKoerper() {
     linienChart($('#kc1'), labels, [{ label: 'Gewicht (kg)', data: asc.map(k => k.gewicht_kg == null ? null : Number(k.gewicht_kg)) }]);
     linienChart($('#kc2'), labels, [
       { label: 'Muskel %', data: asc.map(k => k.muskel_pct == null ? null : Number(k.muskel_pct)) },
-      { label: 'Fett %', data: asc.map(k => k.fett_pct == null ? null : Number(k.fett_pct)) },
-      { label: 'Inneres Fett', data: asc.map(k => k.viszeral_fett == null ? null : Number(k.viszeral_fett)) }
+      { label: 'Fett %', data: asc.map(k => k.fett_pct == null ? null : Number(k.fett_pct)) }
     ]);
+    linienChart($('#kc3'), labels, [
+      { label: 'Inneres Fett (Level)', tension: 0, data: asc.map(k => k.viszeral_fett == null ? null : Number(k.viszeral_fett)) }
+    ], 2, { precision: 0 });
   }
 }
 
@@ -665,10 +668,10 @@ function koerperForm(k) {
 }
 
 // ---------- Diagramme ----------
-function linienChart(canvas, labels, datasets) {
+function linienChart(canvas, labels, datasets, farbStart = 0, yTicks = {}) {
   if (!window.Chart || !canvas) return;
   const cs = getComputedStyle(document.documentElement), c = n => cs.getPropertyValue(n).trim();
-  const farben = [c('--accent'), c('--warn'), c('--c3'), c('--c4')];
+  const farben = [c('--accent'), c('--warn'), c('--c3'), c('--c4')].slice(farbStart);
   const zweiAchsen = datasets.some(d => d.yAxisID === 'y1');
   return new Chart(canvas, {
     type: 'line',
@@ -678,7 +681,7 @@ function linienChart(canvas, labels, datasets) {
       plugins: { legend: { labels: { color: c('--muted'), boxWidth: 12 } } },
       scales: {
         x: { ticks: { color: c('--muted'), maxRotation: 0, autoSkip: true }, grid: { color: c('--line') } },
-        y: { position: 'left', ticks: { color: c('--muted') }, grid: { color: c('--line') } },
+        y: { position: 'left', ticks: { color: c('--muted'), ...yTicks }, grid: { color: c('--line') } },
         ...(zweiAchsen ? { y1: { position: 'right', ticks: { color: c('--muted') }, grid: { drawOnChartArea: false } } } : {})
       }
     }

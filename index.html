@@ -10,8 +10,8 @@
 <meta name="theme-color" content="#1f6f5c">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <style>
-:root{--bg:#f6f5f2;--card:#fff;--text:#1d1d1b;--muted:#6b6a66;--line:#e3e1db;--accent:#1f6f5c;--accent-ink:#fff;--warn:#b5651d;--good:#2e7d32;--c3:#5a6fb0;--c4:#a04a7a;--soft:#eef4f1;--rot:#c0392b;--rot-bg:#fdf0ee;--r:14px}
-@media (prefers-color-scheme: dark){:root{--bg:#141413;--card:#1e1e1c;--text:#ecebe6;--muted:#9c9a93;--line:#2f2e2b;--accent:#4fb39a;--accent-ink:#0d1f1a;--warn:#e0a060;--good:#7cc47f;--c3:#8fa3e6;--c4:#d98bb8;--soft:#1f2a26;--rot:#f08070;--rot-bg:#2e1c1a}}
+:root{--bg:#f6f5f2;--card:#fff;--text:#1d1d1b;--muted:#6b6a66;--line:#e3e1db;--accent:#1f6f5c;--accent-ink:#fff;--warn:#b5651d;--good:#2e7d32;--c3:#5a6fb0;--c4:#a04a7a;--soft:#eef4f1;--rot:#c0392b;--rot-bg:#fdf0ee;--gruen:#1e7a3c;--gruen-bg:#eef8f0;--r:14px}
+@media (prefers-color-scheme: dark){:root{--bg:#141413;--card:#1e1e1c;--text:#ecebe6;--muted:#9c9a93;--line:#2f2e2b;--accent:#4fb39a;--accent-ink:#0d1f1a;--warn:#e0a060;--good:#7cc47f;--c3:#8fa3e6;--c4:#d98bb8;--soft:#1f2a26;--rot:#f08070;--rot-bg:#2e1c1a;--gruen:#7cd08f;--gruen-bg:#16261b}}
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
 header{position:sticky;top:0;z-index:5;background:var(--bg);padding:calc(12px + env(safe-area-inset-top)) 16px 8px;display:flex;justify-content:space-between;align-items:center;max-width:640px;margin:0 auto}
@@ -54,6 +54,17 @@ table.saetze th{font-size:12px;font-weight:500;color:var(--muted);text-align:rig
 table.saetze td{padding:2px 0 2px 18px;text-align:right;font-weight:600}
 table.saetze td:first-child,table.saetze th:first-child{padding-left:0;text-align:left;font-weight:400;color:var(--muted)}
 .geraet.trainiert{border-color:var(--rot);background:var(--rot-bg)}
+.geraet.heute{border:2px solid var(--gruen);background:var(--gruen-bg)}
+.geraet.heute .title{color:var(--gruen)}
+.geraet.erledigt{border-color:var(--gruen);background:var(--gruen-bg);opacity:.8}
+.geraet.erledigt .title{color:var(--gruen)}
+.erledigt-text{font-size:13px;font-weight:600;color:var(--gruen);margin-top:2px}
+.vorschlag{margin-top:8px;padding:8px 10px;border-radius:10px;font-size:14px;background:var(--soft);border-left:3px solid var(--accent)}
+.vorschlag .small{color:var(--muted);margin-top:2px}
+.vorschlag.steigern{border-left-color:var(--good)}
+.vorschlag.leicht,.vorschlag.pause{border-left-color:var(--c3)}
+.zyklus{margin-top:8px;padding:8px 10px;border-radius:10px;font-size:14px;background:var(--soft)}
+.zyklus.leicht,.zyklus.pause{border-left:3px solid var(--c3)}
 .geraet.trainiert .title{color:var(--rot)}
 .geraet.pausiert{opacity:.55;padding:10px 14px}
 .pool{gap:12px;padding:10px 12px}
@@ -217,23 +228,115 @@ function letztesDatumGruppe(gr) {
   }
   return best;
 }
-// Welche Gruppe ist heute dran? Die, die am längsten nicht trainiert wurde (nur Gruppen mit aktiven Favoriten).
-function heuteDran() {
-  const liste = PLAN_GRUPPEN.filter(gr => S.geraete.some(g => mein(g.id) && !mein(g.id).pausiert && gruppeVon(g) === gr))
+// ---------- Trainingsplan: nächstes Training ----------
+// Gruppen mit aktiven Favoriten; nächstes Training = erster Tag, an dem eine Gruppe ihre Ruhetage hinter sich hat
+// (die am längsten nicht trainierte zuerst). Wurde heute schon trainiert, ist frühestens morgen das nächste Training.
+const datumPlus = t => { const d = new Date(heute() + 'T00:00:00'); d.setDate(d.getDate() + t); return d; };
+const tagText = t => t === 0 ? 'heute' : t === 1 ? 'morgen' : datumPlus(t).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
+function planGruppen() {
+  return PLAN_GRUPPEN.filter(gr => S.geraete.some(g => mein(g.id) && !mein(g.id).pausiert && gruppeVon(g) === gr))
     .map(gr => ({ gr, datum: letztesDatumGruppe(gr) }));
-  if (!liste.length) return { dran: null, liste };
-  const sortiert = [...liste].sort((a, b) => (a.datum || '') < (b.datum || '') ? -1 : (a.datum || '') > (b.datum || '') ? 1 : 0);
-  return { dran: sortiert[0].gr, liste };
+}
+const heuteGruppen = () => new Set(S.geraete.filter(g => mein(g.id) && letzter(g.id)?.datum === heute()).map(gruppeVon).filter(Boolean));
+function naechstesTraining() {
+  const liste = planGruppen();
+  if (!liste.length) return { liste, tag: null, gr: null };
+  const heuteTrainiert = heuteGruppen().size > 0;
+  for (let t = heuteTrainiert ? 1 : 0; t <= 14; t++) {
+    const frei = liste.filter(x => !x.datum || tageSeit(x.datum) + t >= RUHE_TAGE)
+      .sort((a, b) => (a.datum || '') < (b.datum || '') ? -1 : (a.datum || '') > (b.datum || '') ? 1 : 0);
+    if (frei.length) return { liste, tag: t, gr: frei[0].gr };
+  }
+  return { liste, tag: null, gr: null };
 }
 
+// Status eines Geräts:
+//  erledigt = heute schon eingetragen (grün ✓)
+//  heute    = seine Gruppe wurde heute schon trainiert, das Gerät noch nicht (grün, noch offen)
+//  trainiert= in den letzten Ruhetagen trainiert (rot) · frei · pausiert · pool
 function status(g) {
   const m = mein(g.id);
   if (!m) return 'pool';
   if (m.pausiert) return 'pausiert';
-  const gr = gruppeVon(g);
-  const datum = rotModus === 'gruppe' && gr ? letztesDatumGruppe(gr) : letzter(g.id)?.datum;
+  const e = letzter(g.id), gr = gruppeVon(g);
+  if (e?.datum === heute()) return 'erledigt';
+  const geraetRuht = e && tageSeit(e.datum) < RUHE_TAGE;
+  if (gr && heuteGruppen().has(gr) && !geraetRuht) return 'heute';
+  const datum = rotModus === 'gruppe' && gr ? letztesDatumGruppe(gr) : e?.datum;
   return datum && tageSeit(datum) < RUHE_TAGE ? 'trainiert' : 'frei';
 }
+
+// ---------- Zyklus: normale Wochen + leichte Woche, Wiedereinstieg nach Pause ----------
+const ZIEL_WDH = Number(cfg.zielWdh) || 8;            // Wiederholungen pro Satz im normalen Training
+const STEIGERUNG = Number(cfg.steigerungKg) || 2.5;   // kg pro Schritt
+const ZYKLUS = Number(cfg.zyklusWochen) || 5;         // so viele normale Wochen, dann 1 leichte Woche
+const PAUSE_TAGE = Number(cfg.pauseTage) || 14;       // länger ohne Training = Pause → Wiedereinstieg, Zyklus neu
+const runde = kg => Math.max(0, Math.round(kg / STEIGERUNG) * STEIGERUNG);
+const wocheVon = datum => { const d = new Date(datum + 'T00:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.toLocaleDateString('sv-SE'); };
+// Nummer jeder Trainingswoche im Zyklus (1, 2, …); nach einer Pause beginnt die Zählung neu
+let wochenCache = { key: null, wert: null };
+function wochenNummern() {
+  const key = `${S.eintraege.length}|${S.eintraege[0]?.id}|${S.eintraege.at(-1)?.id}`;
+  if (wochenCache.key === key) return wochenCache.wert;
+  const tage = [...new Set(S.eintraege.map(e => e.datum))].sort();
+  const nr = {}; let n = 0, vorWoche = null, vorTag = null;
+  for (const t of tage) {
+    const w = wocheVon(t);
+    if (vorTag && (new Date(t) - new Date(vorTag)) / 86400000 > PAUSE_TAGE) { n = 0; vorWoche = null; }
+    if (w !== vorWoche) { n++; vorWoche = w; nr[w] = n; }
+    vorTag = t;
+  }
+  wochenCache = { key, wert: { nr, vorTag } };
+  return wochenCache.wert;
+}
+const istLeicht = n => n % (ZYKLUS + 1) === 0;
+function zyklusInfo() {
+  const { nr, vorTag } = wochenNummern(), w = wocheVon(heute());
+  let n;
+  if (nr[w]) n = nr[w];
+  else if (!vorTag || tageSeit(vorTag) > PAUSE_TAGE) n = 1;
+  else n = (nr[wocheVon(vorTag)] || 0) + 1;
+  const pause = !!vorTag && tageSeit(vorTag) > PAUSE_TAGE && !nr[w];
+  return { n, leicht: istLeicht(n), pause, bisLeicht: (ZYKLUS + 1) - (n % (ZYKLUS + 1 || 1)) };
+}
+const eintragLeicht = e => { const n = wochenNummern().nr[wocheVon(e.datum)]; return !!n && istLeicht(n); };
+// War der Eintrag ein Wiedereinstieg (davor an diesem Gerät eine lange Pause)?
+function eintragWiedereinstieg(e) {
+  const liste = eintraegeVon(e.geraet_id), i = liste.indexOf(e), vor = liste[i + 1];
+  return !!vor && (new Date(e.datum) - new Date(vor.datum)) / 86400000 > PAUSE_TAGE;
+}
+
+// Vorschlag fürs nächste Training an einem Gerät (nur Hinweis – du entscheidest)
+function vorschlag(g) {
+  const liste = eintraegeVon(g.id);
+  if (!liste.length) return null;
+  const letzt = liste[0], z = zyklusInfo();
+  const normal = liste.filter(e => !eintragLeicht(e) && !eintragWiedereinstieg(e));
+  const basis = normal[0] || letzt;
+  const bw = gewichteVon(basis), br = basis.wiederholungen;
+  if (tageSeit(letzt.datum) > PAUSE_TAGE)
+    return { typ: 'pause', gewichte: bw.map(x => runde(x * 0.9)), wdh: String(ZIEL_WDH),
+      text: `Wiedereinstieg nach ${tageSeit(letzt.datum)} Tagen Pause: etwa 90 % vom letzten Gewicht` };
+  if (z.leicht)
+    return { typ: 'leicht', gewichte: bw.map(x => runde(x * 0.7)), wdh: '12–15',
+      text: 'Leichte Woche: etwa 70 % Gewicht, dafür 12–15 Wiederholungen – zur Erholung' };
+  if (basis !== letzt)   // letztes Mal war leicht oder Wiedereinstieg → zurück zu den normalen Gewichten
+    return { typ: 'normal', gewichte: bw, wdh: String(ZIEL_WDH), text: 'Wieder normale Gewichte wie vor der leichten Phase' };
+  if (br.length && br.every(r => r >= ZIEL_WDH)) {
+    const max = Math.max(...bw), neu = [...bw], i = bw.findIndex(x => x < max);
+    if (i === -1) { neu[0] = max + STEIGERUNG; return { typ: 'steigern', gewichte: neu, wdh: String(ZIEL_WDH), text: `Alle Sätze geschafft → Satz 1 +${fmt(STEIGERUNG)} kg` }; }
+    neu[i] = max; return { typ: 'steigern', gewichte: neu, wdh: String(ZIEL_WDH), text: `Alle Sätze geschafft → Satz ${i + 1} auf ${fmt(max)} kg` };
+  }
+  const offen = br.map((r, i) => r < ZIEL_WDH ? i + 1 : 0).filter(Boolean);
+  const zweit = normal[1];
+  const zweimal = zweit && JSON.stringify(gewichteVon(zweit)) === JSON.stringify(bw) && zweit.wiederholungen.some(r => r < ZIEL_WDH);
+  if (zweimal) {
+    const neu = bw.map((x, i) => br[i] < ZIEL_WDH ? runde(x - STEIGERUNG) : x);
+    return { typ: 'halten', gewichte: neu, wdh: String(ZIEL_WDH), text: `2× in Folge nicht geschafft → Satz ${offen.join(', ')} etwas leichter` };
+  }
+  return { typ: 'halten', gewichte: bw, wdh: String(ZIEL_WDH), text: `Gleiche Gewichte – Satz ${offen.join(', ')} noch auf ${ZIEL_WDH} Wdh. bringen` };
+}
+const vorschlagText = v => v.gewichte.map(x => `${fmt(x)}×${v.wdh}`).join(' · ');
 
 // ---------- Pausen-Timer ----------
 let timerId = null;
@@ -278,6 +381,9 @@ function kontoDlg() {
   oeffneDlg(`<form id="pwF" class="form">
     <h2>Konto</h2>
     <p class="muted">Angemeldet als <b>${esc(benutzername())}</b></p>
+    <h2 style="font-size:16px;margin-top:18px">Trainingsdaten exportieren</h2>
+    <p class="muted small" style="margin:0 0 8px">CSV-Datei mit allen Sätzen (Datum, Gerät, Gruppe, kg, Wiederholungen). Körperwerte sind nicht enthalten.</p>
+    <button type="button" class="ghost block" id="exportBtn">CSV herunterladen</button>
     <h2 style="font-size:16px;margin-top:18px">Passwort ändern</h2>
     <input type="text" name="u" autocomplete="username" value="${esc(benutzername())}" hidden>
     <label>Aktuelles Passwort<input type="password" name="alt" autocomplete="current-password" required></label>
@@ -288,6 +394,7 @@ function kontoDlg() {
       <button type="button" class="ghost" data-close>Schließen</button><button class="primary" type="submit">Speichern</button></div>
   </form>`);
   $('#abmelden').onclick = () => { dlg.close(); sb.auth.signOut(); };
+  $('#exportBtn').onclick = exportCsv;
   $('#pwF').onsubmit = async ev => {
     ev.preventDefault(); const f = ev.target, msg = $('#pwMsg'); msg.textContent = '';
     if (f.neu.value !== f.neu2.value) { msg.textContent = 'Die neuen Passwörter stimmen nicht überein.'; return; }
@@ -301,6 +408,25 @@ function kontoDlg() {
       dlg.close(); toast('Passwort geändert ✓');
     } finally { btn.disabled = false; }
   };
+}
+
+// Export: eine Zeile pro Satz, Semikolon + Dezimalkomma (öffnet sauber in deutschem Excel)
+function exportCsv() {
+  const zelle = v => { const t = v == null ? '' : String(v); return /[;"\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const zahl = x => x == null ? '' : String(x).replace('.', ',');
+  const kopf = ['Datum', 'Woche', 'Gerät', 'Gruppe', 'Muskelgruppe', 'Satz', 'kg', 'Wdh', 'Pause_s', 'Ziel', 'Notiz'];
+  const { nr } = wochenNummern();
+  const zeilen = [...S.eintraege].sort((a, b) => a.datum.localeCompare(b.datum) || a.erstellt_am.localeCompare(b.erstellt_am)).flatMap(e => {
+    const g = S.geraete.find(x => x.id === e.geraet_id) || { name: '?' }, w = gewichteVon(e);
+    return e.wiederholungen.map((r, i) => [e.datum, nr[wocheVon(e.datum)] || '', g.name, GRUPPEN[gruppeVon(g)] || '', g.kategorie || '',
+      i + 1, zahl(w[i]), r, e.pause_sek ?? '', i === 0 ? e.ziel_naechstes_mal || '' : '', i === 0 ? e.notiz || '' : '']);
+  });
+  if (!zeilen.length) return toast('Noch keine Trainingsdaten', true);
+  const csv = '﻿' + [kopf, ...zeilen].map(z => z.map(zelle).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: `kraftbuch-training-${heute()}.csv` });
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast(`${zeilen.length} Sätze exportiert`);
 }
 
 sb.auth.onAuthStateChange((_ev, session) => {
@@ -341,16 +467,25 @@ function renderTraining() {
       <button class="primary" id="zumPool">Zum Gerätepool</button></div>`);
     $('#zumPool').onclick = () => { S.tab = 'geraete'; render(); }; return;
   }
-  const gruppen = { frei: [], trainiert: [], pausiert: [] };
+  const gruppen = { heute: [], erledigt: [], frei: [], trainiert: [], pausiert: [] };
   favs.forEach(g => gruppen[status(g)].push(g));
-  const { dran, liste: planListe } = heuteDran();
+  const { liste: planListe, tag, gr: naechsteGr } = naechstesTraining();
+  const heuteGr = [...heuteGruppen()].filter(x => PLAN_GRUPPEN.includes(x));
+  const dran = tag === 0 ? naechsteGr : null;
   // Geräte der Gruppe, die heute dran ist, nach oben
   gruppen.frei.sort((a, b) => (gruppeVon(b) === dran) - (gruppeVon(a) === dran));
   const chip = g => { const gr = gruppeVon(g); return gr ? `<span class="chip ${gr}">${GRUPPEN[gr]}</span>` : ''; };
+  const chipGr = gr => `<span class="chip ${gr}">${GRUPPEN[gr]}</span>`;
+  const z = zyklusInfo();
+  const zyklusZeile = z.pause ? `<div class="zyklus pause">Willkommen zurück! Nach der Pause erst mal etwa 90 % vom letzten Gewicht – der Rhythmus beginnt neu.</div>`
+    : z.leicht ? `<div class="zyklus leicht">Diese Woche ist eine <b>leichte Woche</b>: etwa 70 % Gewicht, 12–15 Wiederholungen.</div>`
+    : `<div class="muted small" style="margin-top:6px">Trainingswoche ${z.n} · leichte Woche ${z.bisLeicht === 1 ? 'nächste Woche' : `in ${z.bisLeicht} Wochen`}</div>`;
   const kopf = `<div class="card plan">
-      ${dran ? `<div>Heute dran: <span class="chip ${dran}">${GRUPPEN[dran]}</span>
-        <span class="muted small">${(() => { const d = planListe.find(x => x.gr === dran).datum; return d ? 'zuletzt ' + wannText(tageSeit(d)) : 'noch nie trainiert'; })()}</span></div>` : ''}
+      ${heuteGr.length ? `<div>Heute im Training: ${heuteGr.map(chipGr).join(' ')} <span class="muted small">${gruppen.erledigt.length} erledigt${gruppen.heute.length ? `, ${gruppen.heute.length} offen` : ''}</span></div>` : ''}
+      ${naechsteGr ? `<div${heuteGr.length ? ' style="margin-top:4px"' : ''}>${tag === 0 ? 'Heute dran' : 'Nächstes Training'}: ${tag === 0 ? '' : `<b>${tagText(tag)}</b> – `}${chipGr(naechsteGr)}
+        <span class="muted small">${(() => { const d = planListe.find(x => x.gr === naechsteGr).datum; return d ? 'zuletzt ' + wannText(tageSeit(d)) : 'noch nie trainiert'; })()}</span></div>` : ''}
       ${planListe.length ? `<div class="muted small" style="margin-top:4px">${planListe.map(x => `${GRUPPEN[x.gr]}: ${x.datum ? wannText(tageSeit(x.datum)) : 'nie'}`).join(' · ')}</div>` : '<div class="muted small">Ordne deinen Geräten Push, Pull oder Beine zu (Geräte → Details), dann schlägt die App vor, was heute dran ist.</div>'}
+      ${S.eintraege.length ? zyklusZeile : ''}
       <div class="umschalter" role="group" aria-label="Roter Rahmen">
         <span class="muted small">Rot:</span>
         <button type="button" data-rot="geraet" class="${rotModus === 'geraet' ? 'an' : ''}">pro Gerät</button>
@@ -361,12 +496,15 @@ function renderTraining() {
     if (st === 'pausiert') return `<div class="card geraet pausiert" data-id="${g.id}"><div class="row">
       <div><div class="title">${esc(g.name)} ${chip(g)}</div><div class="muted small">pausiert – derzeit nicht genutzt</div></div>
       <button class="ghost small" data-act="pause">▶ Wieder nutzen</button></div></div>`;
+    const v = st !== 'erledigt' ? vorschlag(g) : null;
     return `<div class="card geraet ${st}" data-id="${g.id}">
-      <div class="row"><div><div class="title">${esc(g.name)} ${chip(g)}</div>
+      <div class="row"><div><div class="title">${st === 'erledigt' ? '✓ ' : ''}${esc(g.name)} ${chip(g)}</div>
         <div class="muted small">${[g.kategorie ? esc(g.kategorie) : '', e ? `zuletzt ${wannText(tageSeit(e.datum))}` : ''].filter(Boolean).join(' · ')}</div></div>
-      <button class="primary" data-act="log">Eintragen</button></div>
+      <button class="${st === 'erledigt' ? 'ghost' : 'primary'}" data-act="log">${st === 'erledigt' ? 'Nochmal' : 'Eintragen'}</button></div>
+      ${st === 'erledigt' ? '<div class="erledigt-text">Heute erledigt</div>' : ''}
       ${m.notiz ? `<div class="muted small" style="margin-top:4px">⚙ ${esc(m.notiz)}</div>` : ''}
       ${e ? `<div class="last">${letzteTabelle(e)}</div>` : '<div class="last muted">Noch kein Eintrag</div>'}
+      ${v ? `<div class="vorschlag ${v.typ}"><b>Vorschlag:</b> ${vorschlagText(v)}<div class="small">${esc(v.text)}</div></div>` : ''}
       ${e?.ziel_naechstes_mal ? `<div class="ziel">🎯 ${esc(e.ziel_naechstes_mal)}</div>` : ''}
       ${e?.notiz ? `<div class="muted small" style="margin-top:4px">${esc(e.notiz)}</div>` : ''}
       <div class="row" style="margin-top:4px">${e ? '<button class="link" data-act="verlauf">Verlauf</button>' : '<span></span>'}
@@ -374,7 +512,9 @@ function renderTraining() {
     </div>`;
   };
   const titel = (t, n) => n ? `<div class="gruppe">${t}</div>` : '';
-  setApp(kopf + gruppen.frei.map(karte).join('')
+  setApp(kopf
+    + titel('Heute im Training', gruppen.heute.length + gruppen.erledigt.length) + gruppen.heute.map(karte).join('') + gruppen.erledigt.map(karte).join('')
+    + titel('Bereit', (gruppen.heute.length + gruppen.erledigt.length) && gruppen.frei.length) + gruppen.frei.map(karte).join('')
     + titel(`Kürzlich trainiert (letzte ${RUHE_TAGE} Tage${rotModus === 'gruppe' ? ', ganze Gruppe' : ''})`, gruppen.trainiert.length) + gruppen.trainiert.map(karte).join('')
     + titel('Pausiert', gruppen.pausiert.length) + gruppen.pausiert.map(karte).join(''));
   app.querySelectorAll('[data-rot]').forEach(b => b.onclick = () => { setRotModus(b.dataset.rot); render(); });
@@ -391,7 +531,7 @@ function renderTraining() {
 }
 
 function logForm(g) {
-  const e = letzter(g.id), m = mein(g.id);
+  const e = letzter(g.id), m = mein(g.id), vs = vorschlag(g);
   const pauseStd = m?.pause_sek ?? 90;
   const alteWdh = e?.wiederholungen || [];
   const startGew = e ? gewichteVon(e) : [];
@@ -399,6 +539,8 @@ function logForm(g) {
   oeffneDlg(`<form id="logF" class="form">
     <h2>${esc(g.name)}</h2>
     ${e ? `<div class="hint"><b>Letztes Mal (${wannText(tageSeit(e.datum))}, ${fmtDatum(e.datum)}):</b>${letzteTabelle(e)}</div>` : '<div class="hint">Erstes Training an diesem Gerät</div>'}
+    ${vs ? `<div class="vorschlag ${vs.typ}"><div class="row"><div><b>Vorschlag:</b> ${vorschlagText(vs)}</div>
+      <button type="button" class="ghost small" id="vsUebernehmen">Übernehmen</button></div><div class="small">${esc(vs.text)}</div></div>` : ''}
     ${e?.ziel_naechstes_mal ? `<div class="ziel">🎯 Dein Ziel: ${esc(e.ziel_naechstes_mal)}</div>` : ''}
     ${m?.notiz ? `<div class="muted small" style="margin-top:6px">⚙ ${esc(m.notiz)}</div>` : ''}
     <label>Datum<input type="date" name="datum" value="${heute()}" required></label>
@@ -427,6 +569,12 @@ function logForm(g) {
     $('#satzAnz').textContent = anz;
   };
   zeichne();
+  $('#vsUebernehmen')?.addEventListener('click', () => {
+    anz = vs.gewichte.length; zeichne();
+    box.querySelectorAll('[data-kg]').forEach((inp, i) => inp.value = fmt(vs.gewichte[i]));
+    box.querySelectorAll('[data-wdh]').forEach(inp => inp.placeholder = vs.wdh.split('–')[0]);
+    toast('Vorschlag übernommen – Wiederholungen trägst du ein');
+  });
   dlgBody.querySelectorAll('.stepper button').forEach(b => b.onclick = () => { anz = Math.max(1, Math.min(10, anz + Number(b.dataset.d))); zeichne(); });
   const tb = $('#timerBtn');
   tb.onclick = () => {

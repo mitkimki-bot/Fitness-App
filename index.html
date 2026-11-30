@@ -79,6 +79,19 @@ input:disabled{opacity:.6}
 .umschalter button{border:1px solid var(--line);background:var(--bg);color:var(--text);padding:5px 10px;font-size:13px}
 .umschalter button.an{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 select{display:block;width:100%;margin-top:4px;padding:11px 12px;font:inherit;font-size:16px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.chip.kardio{background:#0e7490}
+.kardio-last{font-weight:600}
+table.ampel{width:100%;border-collapse:collapse;margin-top:8px;font-size:14px}
+table.ampel td{padding:7px 4px;border-top:1px solid var(--line);vertical-align:top}
+table.ampel td.wert{font-weight:700;white-space:nowrap;text-align:right;padding-right:10px}
+table.ampel td:first-child{white-space:nowrap}
+.punkt{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;vertical-align:0}
+.punkt.gruen{background:#2e9e4f}.punkt.gelb{background:#e0a800}.punkt.rot{background:#d0392b}
+.kcal-gross{font-size:26px;font-weight:700;margin:8px 0 2px}
+.kcal-gross span{font-size:14px;font-weight:400;color:var(--muted)}
+.abgleich{margin-top:8px;padding:8px 10px;border-radius:10px;font-size:14px;background:var(--soft);border-left:3px solid var(--c3)}
+.abgleich.gut{border-left-color:var(--good)}.abgleich.warn{border-left-color:var(--warn)}
+details summary{cursor:pointer}
 .gruppe{margin:22px 2px 4px;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .stepper{display:flex;align-items:center;gap:14px}
 .stepper button{width:40px;height:40px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:20px}
@@ -134,7 +147,7 @@ if (!cfg.url || cfg.url.includes('DEIN-PROJEKT') || !window.supabase) {
   return;
 }
 const sb = window.supabase.createClient(cfg.url, cfg.anonKey);
-const S = { user: null, tab: 'training', geraete: [], meine: [], eintraege: [], koerper: [], suche: '' };
+const S = { user: null, tab: 'training', geraete: [], meine: [], eintraege: [], koerper: [], suche: '', profil: null, updateFehlt: false };
 const KATEGORIEN = ['Brust', 'Rücken', 'Beine', 'Schultern', 'Arme', 'Bauch', 'Sonstiges'];
 
 // ---------- Helfer ----------
@@ -210,8 +223,18 @@ function ausName(name) {
   for (const [re, gruppe, kategorie] of NAMENSREGELN) if (re.test(n)) return { gruppe, kategorie };
   return { gruppe: null, kategorie: null };
 }
-// Meine Zuordnung > Pool-Zuordnung > Vorschlag aus dem Namen
-const gruppeVon = g => mein(g.id)?.gruppe || g.gruppe || ausName(g.name).gruppe;
+// Meine Zuordnung > Pool-Zuordnung > Vorschlag aus dem Namen (Kardio-Geräte haben keine Gruppe)
+const gruppeVon = g => istKardio(g) ? null : (mein(g.id)?.gruppe || g.gruppe || ausName(g.name).gruppe);
+
+// ---------- Kardio ----------
+const KARDIO_RE = /cross|ergo|laufband|treadmill|bike|fahrrad|stepper|elliptical|spinning/i;
+const istKardio = g => g?.art === 'kardio';
+const istKardioEintrag = e => e.dauer_min != null || !e.wiederholungen;
+function kardioText(e) {
+  return [e.dauer_min != null ? `${fmt(e.dauer_min)} min` : '', e.stufe != null ? `Stufe ${fmt(e.stufe)}` : '',
+    e.distanz_km != null ? `${fmt(e.distanz_km)} km` : '', e.kcal != null ? `${fmt(e.kcal)} kcal` : '',
+    e.puls_avg != null ? `Ø ${e.puls_avg} Puls` : ''].filter(Boolean).join(' · ') || '–';
+}
 
 // Rot pro Gerät oder pro Gruppe (merkt sich das Handy)
 let rotModus = 'geraet';
@@ -258,6 +281,7 @@ function status(g) {
   const m = mein(g.id);
   if (!m) return 'pool';
   if (m.pausiert) return 'pausiert';
+  if (istKardio(g)) return 'kardio';
   const e = letzter(g.id), gr = gruppeVon(g);
   if (e?.datum === heute()) return 'erledigt';
   const geraetRuht = e && tageSeit(e.datum) < RUHE_TAGE;
@@ -308,7 +332,8 @@ function eintragWiedereinstieg(e) {
 
 // Vorschlag fürs nächste Training an einem Gerät (nur Hinweis – du entscheidest)
 function vorschlag(g) {
-  const liste = eintraegeVon(g.id);
+  if (istKardio(g)) return null;
+  const liste = eintraegeVon(g.id).filter(e => !istKardioEintrag(e));
   if (!liste.length) return null;
   const letzt = liste[0], z = zyklusInfo();
   const normal = liste.filter(e => !eintragLeicht(e) && !eintragWiedereinstieg(e));
@@ -378,11 +403,27 @@ const benutzername = () => {
 };
 logoutBtn.onclick = kontoDlg;
 function kontoDlg() {
-  oeffneDlg(`<form id="pwF" class="form">
-    <h2>Konto</h2>
+  const p = S.profil || {};
+  oeffneDlg(`<h2>Konto</h2>
     <p class="muted">Angemeldet als <b>${esc(benutzername())}</b></p>
+    <form id="profF" class="form">
+    <h2 style="font-size:16px;margin-top:18px">Mein Profil</h2>
+    <p class="muted small" style="margin:0">Nur für dich sichtbar. Wird für die Einschätzung und den Kalorienvorschlag im Bereich Körper gebraucht.</p>
+    ${S.updateFehlt ? '<p class="small" style="color:#c0392b">Datenbank-Update fehlt: bitte update-koerper-kardio.sql in Supabase ausführen.</p>' : ''}
+    <div class="grid2">
+      <label>Geschlecht<select name="geschlecht"><option value="">–</option><option value="m" ${p.geschlecht === 'm' ? 'selected' : ''}>männlich</option><option value="w" ${p.geschlecht === 'w' ? 'selected' : ''}>weiblich</option></select></label>
+      <label>Geburtsjahr<input name="gj" type="number" inputmode="numeric" min="1900" max="2100" value="${p.geburtsjahr ?? ''}" placeholder="z. B. 1975"></label>
+      <label>Körpergröße (cm)<input name="gr" inputmode="decimal" value="${p.groesse_cm != null ? fmt(p.groesse_cm) : ''}" placeholder="z. B. 180"></label>
+      <label>Mein Ziel<select name="ziel"><option value="">–</option>
+        <option value="abnehmen" ${p.ziel === 'abnehmen' ? 'selected' : ''}>Fett abbauen</option>
+        <option value="halten" ${p.ziel === 'halten' ? 'selected' : ''}>Halten / Muskeln + Fettabbau</option>
+        <option value="aufbauen" ${p.ziel === 'aufbauen' ? 'selected' : ''}>Muskelaufbau</option></select></label>
+    </div>
+    <button class="ghost block" type="submit" style="margin-top:10px">Profil speichern</button>
+    </form>
+    <form id="pwF" class="form">
     <h2 style="font-size:16px;margin-top:18px">Trainingsdaten exportieren</h2>
-    <p class="muted small" style="margin:0 0 8px">CSV-Datei mit allen Sätzen (Datum, Gerät, Gruppe, kg, Wiederholungen). Körperwerte sind nicht enthalten.</p>
+    <p class="muted small" style="margin:0 0 8px">CSV-Datei mit allen Sätzen und Kardio-Einheiten. Körperwerte und Profil sind nicht enthalten.</p>
     <button type="button" class="ghost block" id="exportBtn">CSV herunterladen</button>
     <h2 style="font-size:16px;margin-top:18px">Passwort ändern</h2>
     <input type="text" name="u" autocomplete="username" value="${esc(benutzername())}" hidden>
@@ -394,6 +435,16 @@ function kontoDlg() {
       <button type="button" class="ghost" data-close>Schließen</button><button class="primary" type="submit">Speichern</button></div>
   </form>`);
   $('#abmelden').onclick = () => { dlg.close(); sb.auth.signOut(); };
+  $('#profF').onsubmit = async ev => {
+    ev.preventDefault(); const f = ev.target;
+    const row = { user_id: S.user.id, geschlecht: f.geschlecht.value || null, geburtsjahr: f.gj.value ? parseInt(f.gj.value, 10) : null,
+      groesse_cm: num(f.gr.value), ziel: f.ziel.value || null, geaendert: new Date().toISOString() };
+    if (row.groesse_cm != null && (isNaN(row.groesse_cm) || row.groesse_cm < 100 || row.groesse_cm > 250)) return toast('Bitte die Größe in cm eintragen, z. B. 180', true);
+    if (row.geburtsjahr != null && (row.geburtsjahr < 1900 || row.geburtsjahr > new Date().getFullYear())) return toast('Bitte ein gültiges Geburtsjahr eintragen', true);
+    const res = await sb.from('profil').upsert(row).select().single();
+    if (res.error) return toast(/profil/i.test(res.error.message) ? 'Datenbank-Update fehlt: bitte update-koerper-kardio.sql in Supabase ausführen' : res.error.message, true);
+    S.profil = res.data; S.updateFehlt = false; toast('Profil gespeichert'); dlg.close(); render();
+  };
   $('#exportBtn').onclick = exportCsv;
   $('#pwF').onsubmit = async ev => {
     ev.preventDefault(); const f = ev.target, msg = $('#pwMsg'); msg.textContent = '';
@@ -414,19 +465,21 @@ function kontoDlg() {
 function exportCsv() {
   const zelle = v => { const t = v == null ? '' : String(v); return /[;"\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
   const zahl = x => x == null ? '' : String(x).replace('.', ',');
-  const kopf = ['Datum', 'Woche', 'Gerät', 'Gruppe', 'Muskelgruppe', 'Satz', 'kg', 'Wdh', 'Pause_s', 'Ziel', 'Notiz'];
+  const kopf = ['Datum', 'Woche', 'Gerät', 'Gruppe', 'Muskelgruppe', 'Satz', 'kg', 'Wdh', 'Pause_s', 'Ziel', 'Notiz', 'Art', 'Dauer_min', 'Stufe', 'Distanz_km', 'kcal', 'Puls'];
   const { nr } = wochenNummern();
   const zeilen = [...S.eintraege].sort((a, b) => a.datum.localeCompare(b.datum) || a.erstellt_am.localeCompare(b.erstellt_am)).flatMap(e => {
     const g = S.geraete.find(x => x.id === e.geraet_id) || { name: '?' }, w = gewichteVon(e);
+    if (istKardioEintrag(e)) return [[e.datum, nr[wocheVon(e.datum)] || '', g.name, '', g.kategorie || '', '', '', '', '', '', e.notiz || '',
+      'Kardio', zahl(e.dauer_min), zahl(e.stufe), zahl(e.distanz_km), zahl(e.kcal), e.puls_avg ?? '']];
     return e.wiederholungen.map((r, i) => [e.datum, nr[wocheVon(e.datum)] || '', g.name, GRUPPEN[gruppeVon(g)] || '', g.kategorie || '',
-      i + 1, zahl(w[i]), r, e.pause_sek ?? '', i === 0 ? e.ziel_naechstes_mal || '' : '', i === 0 ? e.notiz || '' : '']);
+      i + 1, zahl(w[i]), r, e.pause_sek ?? '', i === 0 ? e.ziel_naechstes_mal || '' : '', i === 0 ? e.notiz || '' : '', 'Kraft', '', '', '', '', '']);
   });
   if (!zeilen.length) return toast('Noch keine Trainingsdaten', true);
   const csv = '﻿' + [kopf, ...zeilen].map(z => z.map(zelle).join(';')).join('\r\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   const a = Object.assign(document.createElement('a'), { href: url, download: `kraftbuch-training-${heute()}.csv` });
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
-  toast(`${zeilen.length} Sätze exportiert`);
+  toast(`${zeilen.length} Zeilen exportiert`);
 }
 
 sb.auth.onAuthStateChange((_ev, session) => {
@@ -448,6 +501,11 @@ async function start() {
     ]);
     S.geraete = g; S.meine = m; S.eintraege = e; S.koerper = k; sortG();
   } catch { setApp('<div class="card">Daten konnten nicht geladen werden. Ist <code>update-gemeinsame-geraete.sql</code> (bzw. bei Neuinstallation <code>schema.sql</code>) in Supabase ausgeführt?</div>'); return; }
+  // Profil getrennt laden: fehlt das Datenbank-Update, läuft der Rest trotzdem
+  try {
+    const r = await sb.from('profil').select('*').eq('user_id', S.user.id).maybeSingle();
+    S.profil = r.error ? null : r.data; S.updateFehlt = !!r.error;
+  } catch { S.updateFehlt = true; }
   render();
 }
 
@@ -467,7 +525,7 @@ function renderTraining() {
       <button class="primary" id="zumPool">Zum Gerätepool</button></div>`);
     $('#zumPool').onclick = () => { S.tab = 'geraete'; render(); }; return;
   }
-  const gruppen = { heute: [], erledigt: [], frei: [], trainiert: [], pausiert: [] };
+  const gruppen = { heute: [], erledigt: [], frei: [], trainiert: [], kardio: [], pausiert: [] };
   favs.forEach(g => gruppen[status(g)].push(g));
   const { liste: planListe, tag, gr: naechsteGr } = naechstesTraining();
   const heuteGr = [...heuteGruppen()].filter(x => PLAN_GRUPPEN.includes(x));
@@ -491,8 +549,20 @@ function renderTraining() {
         <button type="button" data-rot="geraet" class="${rotModus === 'geraet' ? 'an' : ''}">pro Gerät</button>
         <button type="button" data-rot="gruppe" class="${rotModus === 'gruppe' ? 'an' : ''}">pro Gruppe</button>
       </div></div>`;
+  const karteKardio = g => {
+    const e = letzter(g.id), m = mein(g.id), heuteGemacht = e?.datum === heute();
+    return `<div class="card geraet kardio${heuteGemacht ? ' erledigt' : ''}" data-id="${g.id}">
+      <div class="row"><div><div class="title">${heuteGemacht ? '✓ ' : ''}${esc(g.name)} <span class="chip kardio">Kardio</span></div>
+        <div class="muted small">${e ? `zuletzt ${wannText(tageSeit(e.datum))}` : 'noch kein Eintrag'}</div></div>
+      <button class="${heuteGemacht ? 'ghost' : 'primary'}" data-act="log">${heuteGemacht ? 'Nochmal' : 'Eintragen'}</button></div>
+      ${m.notiz ? `<div class="muted small" style="margin-top:4px">⚙ ${esc(m.notiz)}</div>` : ''}
+      ${e ? `<div class="last kardio-last">${kardioText(e)}</div>` : ''}
+      <div class="row" style="margin-top:4px">${e ? '<button class="link" data-act="verlauf">Verlauf</button>' : '<span></span>'}
+        <button class="link muted" data-act="pause">Pausieren</button></div></div>`;
+  };
   const karte = g => {
     const e = letzter(g.id), st = status(g), m = mein(g.id);
+    if (st === 'kardio') return karteKardio(g);
     if (st === 'pausiert') return `<div class="card geraet pausiert" data-id="${g.id}"><div class="row">
       <div><div class="title">${esc(g.name)} ${chip(g)}</div><div class="muted small">pausiert – derzeit nicht genutzt</div></div>
       <button class="ghost small" data-act="pause">▶ Wieder nutzen</button></div></div>`;
@@ -516,6 +586,7 @@ function renderTraining() {
     + titel('Heute im Training', gruppen.heute.length + gruppen.erledigt.length) + gruppen.heute.map(karte).join('') + gruppen.erledigt.map(karte).join('')
     + titel('Bereit', (gruppen.heute.length + gruppen.erledigt.length) && gruppen.frei.length) + gruppen.frei.map(karte).join('')
     + titel(`Kürzlich trainiert (letzte ${RUHE_TAGE} Tage${rotModus === 'gruppe' ? ', ganze Gruppe' : ''})`, gruppen.trainiert.length) + gruppen.trainiert.map(karte).join('')
+    + titel('Kardio', gruppen.kardio.length) + gruppen.kardio.map(karte).join('')
     + titel('Pausiert', gruppen.pausiert.length) + gruppen.pausiert.map(karte).join(''));
   app.querySelectorAll('[data-rot]').forEach(b => b.onclick = () => { setRotModus(b.dataset.rot); render(); });
   app.querySelectorAll('.geraet').forEach(el => {
@@ -530,8 +601,39 @@ function renderTraining() {
   });
 }
 
+function kardioForm(g) {
+  const e = letzter(g.id), m = mein(g.id), v = x => x == null ? '' : fmt(x);
+  oeffneDlg(`<form id="kaF" class="form">
+    <h2>${esc(g.name)}</h2>
+    ${e ? `<div class="hint"><b>Letztes Mal (${wannText(tageSeit(e.datum))}, ${fmtDatum(e.datum)}):</b><div style="margin-top:4px">${kardioText(e)}</div></div>` : '<div class="hint">Erstes Kardio-Training an diesem Gerät</div>'}
+    ${m?.notiz ? `<div class="muted small" style="margin-top:6px">⚙ ${esc(m.notiz)}</div>` : ''}
+    <label>Datum<input type="date" name="datum" value="${heute()}" required></label>
+    <div class="grid2">
+      <label>Dauer (min)<input name="dauer" inputmode="decimal" value="" placeholder="${v(e?.dauer_min)}" required></label>
+      <label>Stufe / Level<input name="stufe" inputmode="decimal" value="${v(e?.stufe)}"></label>
+      <label>Distanz (km)<input name="dist" inputmode="decimal" placeholder="optional"></label>
+      <label>kcal<input name="kcal" inputmode="decimal" placeholder="optional"></label>
+      <label>Ø Puls<input name="puls" type="number" inputmode="numeric" min="30" max="230" placeholder="optional"></label>
+    </div>
+    <label>Notiz<input name="notiz" placeholder="optional, z. B. Programm Hügel"></label>
+    <div class="actions"><button type="button" class="ghost" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div>
+  </form>`);
+  $('#kaF').onsubmit = async ev => {
+    ev.preventDefault(); const f = ev.target;
+    const row = { geraet_id: g.id, datum: f.datum.value, dauer_min: num(f.dauer.value), stufe: num(f.stufe.value), distanz_km: num(f.dist.value),
+      kcal: num(f.kcal.value), puls_avg: f.puls.value ? parseInt(f.puls.value, 10) : null, notiz: f.notiz.value.trim() || null,
+      gewicht_kg: null, gewichte: null, wiederholungen: null };
+    if (row.dauer_min == null || isNaN(row.dauer_min)) return toast('Bitte die Dauer eintragen', true);
+    if ([row.stufe, row.distanz_km, row.kcal].some(x => x != null && isNaN(x))) return toast('Bitte nur Zahlen eintragen', true);
+    const res = await sb.from('trainings_eintraege').insert(row).select().single();
+    if (res.error) return toast(/dauer_min|null value/i.test(res.error.message) ? 'Datenbank-Update fehlt: bitte update-koerper-kardio.sql in Supabase ausführen' : res.error.message, true);
+    S.eintraege.unshift(res.data); sortE(); dlg.close(); toast('Gespeichert 🏃'); render();
+  };
+}
+
 function logForm(g) {
-  const e = letzter(g.id), m = mein(g.id), vs = vorschlag(g);
+  if (istKardio(g)) return kardioForm(g);
+  const e = eintraegeVon(g.id).find(x => !istKardioEintrag(x)), m = mein(g.id), vs = vorschlag(g);
   const pauseStd = m?.pause_sek ?? 90;
   const alteWdh = e?.wiederholungen || [];
   const startGew = e ? gewichteVon(e) : [];
@@ -599,15 +701,21 @@ function logForm(g) {
 }
 
 function verlauf(g) {
-  const liste = eintraegeVon(g.id);
+  const liste = eintraegeVon(g.id), kardio = istKardio(g);
   oeffneDlg(`<h2>${esc(g.name)}</h2>
     ${liste.length > 1 && window.Chart ? '<div class="chartbox"><canvas id="vChart"></canvas></div>' : ''}
-    <div class="list">${liste.map(e => `<div class="item"><div><b>${fmtDatum(e.datum)}</b> · ${saetzeText(e)}${e.pause_sek ? ` · ${e.pause_sek}s` : ''}
+    <div class="list">${liste.map(e => `<div class="item"><div><b>${fmtDatum(e.datum)}</b> · ${istKardioEintrag(e) ? kardioText(e) : saetzeText(e)}${!istKardioEintrag(e) && e.pause_sek ? ` · ${e.pause_sek}s` : ''}
       ${e.ziel_naechstes_mal ? `<div class="muted small">🎯 ${esc(e.ziel_naechstes_mal)}</div>` : ''}${e.notiz ? `<div class="muted small">${esc(e.notiz)}</div>` : ''}</div>
       <button class="ghost small" data-del="${e.id}">Löschen</button></div>`).join('') || '<p class="muted">Noch keine Einträge.</p>'}</div>
     <div class="actions"><button class="ghost" data-close>Schließen</button></div>`);
-  if (liste.length > 1 && window.Chart) {
+  if (liste.length > 1 && window.Chart && kardio) {
     const asc = [...liste].reverse();
+    linienChart($('#vChart'), asc.map(e => fmtDatum(e.datum)), [
+      { label: 'Dauer (min)', data: asc.map(e => e.dauer_min == null ? null : Number(e.dauer_min)), yAxisID: 'y' },
+      { label: 'Stufe', data: asc.map(e => e.stufe == null ? null : Number(e.stufe)), yAxisID: 'y1' }
+    ]);
+  } else if (liste.length > 1 && window.Chart) {
+    const asc = [...liste].filter(e => !istKardioEintrag(e)).reverse();
     linienChart($('#vChart'), asc.map(e => fmtDatum(e.datum)), [
       { label: 'Höchstes Gewicht (kg)', data: asc.map(e => Math.max(...gewichteVon(e))), yAxisID: 'y' },
       { label: 'Volumen (kg × Wdh.)', data: asc.map(volumen), yAxisID: 'y1' }
@@ -650,7 +758,7 @@ function zeichnePool() {
   const zeile = g => {
     const m = mein(g.id);
     const gr = gruppeVon(g);
-    const info = [gr ? GRUPPEN[gr] : '', g.kategorie && g.kategorie !== GRUPPEN[gr] ? esc(g.kategorie) : '', vonMir(g) ? 'von dir angelegt' : '', m?.pausiert ? 'pausiert' : ''].filter(Boolean).join(' · ');
+    const info = [istKardio(g) ? 'Kardio' : '', gr ? GRUPPEN[gr] : '', g.kategorie && g.kategorie !== GRUPPEN[gr] ? esc(g.kategorie) : '', vonMir(g) ? 'von dir angelegt' : '', m?.pausiert ? 'pausiert' : ''].filter(Boolean).join(' · ');
     return `<div class="card item pool" data-id="${g.id}">
       <button class="star ${m ? 'an' : ''}" data-act="star" aria-label="${m ? 'Aus meinem Training entfernen' : 'In mein Training übernehmen'}">${m ? '★' : '☆'}</button>
       <div style="flex:1;min-width:0"><div class="title">${esc(g.name)}</div>${info ? `<div class="muted small">${info}</div>` : ''}</div>
@@ -683,6 +791,7 @@ function geraetForm(g) {
     <h2>${neu ? 'Neues Gerät im Pool' : esc(g.name)}</h2>
     <div class="abschnitt">Gerät (für alle sichtbar)</div>
     <label>Name<input name="name" value="${esc(d.name)}" placeholder="z. B. Brustpresse" required ${darfPool ? '' : 'disabled'}></label>
+    <label>Art<select name="art" ${darfPool ? '' : 'disabled'}><option value="kraft" ${!istKardio(d) ? 'selected' : ''}>Kraft (Sätze, kg, Wdh.)</option><option value="kardio" ${istKardio(d) ? 'selected' : ''}>Kardio (Dauer, Stufe, km)</option></select></label>
     <div class="grid2">
       <label>Muskelgruppe<input name="kategorie" list="katList" value="${esc(d.kategorie || (neu ? '' : ausName(d.name).kategorie || ''))}" placeholder="optional" ${darfPool ? '' : 'disabled'}></label>
       <label>Push / Pull${gruppeSelect('gruppe', d.gruppe || (neu ? '' : ausName(d.name).gruppe || ''), !darfPool)}</label>
@@ -705,19 +814,23 @@ function geraetForm(g) {
     ...(f.pausiert ? { pausiert: f.pausiert.checked } : {}), ...(f.meinegruppe ? { gruppe: f.meinegruppe.value || null } : {}) });
   // Beim neuen Gerät: Muskelgruppe und Push/Pull aus dem Namen vorschlagen, solange nicht selbst geändert
   if (neu) {
-    const f = $('#gF'); let katSelbst = false, grSelbst = false;
+    const f = $('#gF'); let katSelbst = false, grSelbst = false, artSelbst = false;
     f.kategorie.addEventListener('input', () => katSelbst = true);
     f.gruppe.addEventListener('change', () => grSelbst = true);
+    f.art.addEventListener('change', () => { artSelbst = true; f.gruppe.disabled = f.art.value === 'kardio'; });
     f.name.addEventListener('input', () => {
-      const v = ausName(f.name.value);
+      const kardio = KARDIO_RE.test(f.name.value), v = kardio ? { gruppe: null, kategorie: 'Ausdauer' } : ausName(f.name.value);
+      if (!artSelbst) { f.art.value = kardio ? 'kardio' : 'kraft'; f.gruppe.disabled = kardio; }
       if (!katSelbst) f.kategorie.value = v.kategorie || '';
       if (!grSelbst) f.gruppe.value = v.gruppe || '';
     });
   }
+  if (!neu && darfPool) { const f = $('#gF'); f.gruppe.disabled = istKardio(g); f.art.addEventListener('change', () => f.gruppe.disabled = f.art.value === 'kardio'); }
   $('#favAn')?.addEventListener('click', async () => { await favoritAn(g); toast('★ In dein Training übernommen'); geraetForm(g); render(); });
   $('#gF').onsubmit = async ev => {
     ev.preventDefault(); const f = ev.target;
-    const pool = { name: f.name.value.trim(), kategorie: f.kategorie.value.trim() || null, gruppe: f.gruppe.value || null };
+    const art = f.art.value === 'kardio' ? 'kardio' : 'kraft';
+    const pool = { name: f.name.value.trim(), kategorie: f.kategorie.value.trim() || null, gruppe: art === 'kardio' ? null : (f.gruppe.value || null), art };
     if (neu) {
       const gleich = S.geraete.find(x => x.name.trim().toLowerCase() === pool.name.toLowerCase());
       if (gleich) {
@@ -727,7 +840,7 @@ function geraetForm(g) {
       const ng = await q(sb.from('geraete').insert(pool).select().single());
       S.geraete.push(ng); await favoritAn(ng, persWerte(f));
     } else {
-      if (darfPool && (pool.name !== g.name || pool.kategorie !== (g.kategorie || null) || pool.gruppe !== (g.gruppe || null)))
+      if (darfPool && (pool.name !== g.name || pool.kategorie !== (g.kategorie || null) || pool.gruppe !== (g.gruppe || null) || pool.art !== (g.art || 'kraft')))
         Object.assign(g, await q(sb.from('geraete').update(pool).eq('id', g.id).select().single()));
       if (m) Object.assign(m, await q(sb.from('meine_geraete').update(persWerte(f)).eq('user_id', S.user.id).eq('geraet_id', g.id).select().single()));
     }
@@ -746,6 +859,106 @@ function geraetForm(g) {
 }
 
 // ---------- Körper ----------
+// Letzter vorhandener Wert eines Feldes (alle Maße sind optional)
+function letzterWert(feld) {
+  const k = S.koerper.find(x => x[feld] != null);
+  return k ? { wert: Number(k[feld]), datum: k.datum } : null;
+}
+const alterVon = p => p?.geburtsjahr ? new Date().getFullYear() - p.geburtsjahr : null;
+
+// ---------- Einschätzung (Ampel) ----------
+// Körperfett: Richtwerte nach Alter/Geschlecht (Gallagher et al. 2000): [unter = niedrig, bis = gut, bis = erhöht, darüber hoch]
+function fettBereich(sex, alter) {
+  const t = sex === 'w' ? [[40, 21, 32, 38], [60, 23, 33, 39], [999, 24, 35, 41]] : [[40, 8, 19, 24], [60, 11, 21, 27], [999, 13, 24, 29]];
+  return t.find(x => alter < x[0]).slice(1);
+}
+function einschaetzung() {
+  const p = S.profil, alter = alterVon(p), sex = p?.geschlecht, gr = p?.groesse_cm ? Number(p.groesse_cm) : null;
+  const zeilen = [];
+  const gew = letzterWert('gewicht_kg'), fett = letzterWert('fett_pct'), taille = letzterWert('taille_cm'), visz = letzterWert('viszeral_fett');
+  if (fett && sex && alter) {
+    const [lo, gut, erh] = fettBereich(sex, alter), v = fett.wert;
+    zeilen.push({ name: 'Körperfett', wert: `${fmt(v)} %`, ampel: v < lo ? 'gelb' : v <= gut ? 'gruen' : v <= erh ? 'gelb' : 'rot',
+      text: v < lo ? 'niedrig' : v <= gut ? 'im guten Bereich' : v <= erh ? 'leicht erhöht' : 'erhöht', richt: `gut: ${lo}–${gut} % (${sex === 'w' ? 'Frauen' : 'Männer'}, ${alter < 40 ? '20–39' : alter < 60 ? '40–59' : '60+'} J.)` });
+  }
+  if (taille && sex) {
+    const [g1, g2] = sex === 'w' ? [80, 88] : [94, 102], v = taille.wert;
+    zeilen.push({ name: 'Taillenumfang', wert: `${fmt(v)} cm`, ampel: v < g1 ? 'gruen' : v < g2 ? 'gelb' : 'rot',
+      text: v < g1 ? 'unauffällig' : v < g2 ? 'erhöht' : 'deutlich erhöht', richt: `unter ${g1} cm (WHO)` });
+  }
+  if (taille && gr) {
+    const v = taille.wert / gr, grenze = !alter || alter < 40 ? 0.5 : alter >= 50 ? 0.6 : 0.5 + (alter - 40) / 100;
+    zeilen.push({ name: 'Taille ÷ Größe', wert: v.toFixed(2).replace('.', ','), ampel: v < grenze ? 'gruen' : v < 0.6 ? 'gelb' : 'rot',
+      text: v < grenze ? 'gut' : v < 0.6 ? 'leicht erhöht' : 'erhöht', richt: `unter ${grenze.toFixed(2).replace('.', ',')}${alter && alter >= 40 ? ' (für dein Alter)' : ''}` });
+  }
+  const paar = S.koerper.find(k => k.taille_cm != null && k.huefte_cm != null);   // Taille und Hüfte vom selben Tag
+  if (paar && sex) {
+    const v = Number(paar.taille_cm) / Number(paar.huefte_cm), cut = sex === 'w' ? 0.85 : 0.9;
+    zeilen.push({ name: 'Taille ÷ Hüfte', wert: v.toFixed(2).replace('.', ','), ampel: v <= cut ? 'gruen' : 'rot',
+      text: v <= cut ? 'gut' : 'erhöht', richt: `bis ${String(cut).replace('.', ',')} (WHO) · Messung vom ${fmtDatum(paar.datum)}` });
+  }
+  if (gew && gr) {
+    const v = gew.wert / (gr / 100) ** 2;
+    zeilen.push({ name: 'BMI', wert: fmt(Math.round(v * 10) / 10), ampel: v < 18.5 ? 'gelb' : v < 25 ? 'gruen' : v < 30 ? 'gelb' : 'rot',
+      text: v < 18.5 ? 'niedrig' : v < 25 ? 'normal' : v < 30 ? 'erhöht' : 'hoch', richt: '18,5–24,9 · bei viel Muskulatur wenig aussagekräftig' });
+  }
+  if (visz) {
+    const v = visz.wert;
+    zeilen.push({ name: 'Inneres Fett (Waage)', wert: fmt(v), ampel: v <= 9 ? 'gruen' : v <= 12 ? 'gelb' : 'rot',
+      text: v <= 9 ? 'normal' : v <= 12 ? 'grenzwertig' : 'erhöht', richt: 'Herstellerskala, schwankt stark – nur als Trend sehen' });
+  }
+  return zeilen;
+}
+
+// ---------- Kalorienvorschlag ----------
+const rund50 = x => Math.round(x / 50) * 50;
+function kalorien() {
+  const p = S.profil, alter = alterVon(p), gew = letzterWert('gewicht_kg'), fett = letzterWert('fett_pct');
+  if (!gew || !p?.geschlecht || !alter || !p?.groesse_cm) return null;
+  const w = gew.wert, h = Number(p.groesse_cm);
+  const mifflin = 10 * w + 6.25 * h - 5 * alter + (p.geschlecht === 'w' ? -161 : 5);
+  const katch = fett ? 370 + 21.6 * w * (1 - fett.wert / 100) : null;
+  const bmr = katch ?? mifflin;
+  // Aktivität aus den letzten 4 Wochen (Tage mit Training, Kraft oder Kardio)
+  const tage = new Set(S.eintraege.filter(e => tageSeit(e.datum) < 28).map(e => e.datum)).size, proWoche = tage / 4;
+  const faktor = proWoche < 1 ? 1.2 : proWoche <= 3 ? 1.375 : proWoche <= 5 ? 1.55 : 1.725;
+  const bedarf = bmr * faktor;
+  const ziele = { abnehmen: [-500, -300], halten: [-100, 100], aufbauen: [200, 300] };
+  const [d1, d2] = ziele[p.ziel || 'halten'];
+  const von = rund50(Math.max(bmr, bedarf + d1)), bis = rund50(Math.max(bmr, bedarf + d2));
+  return { bmr: rund50(bmr), formel: katch ? 'aus Gewicht und Körperfett (Katch-McArdle)' : 'aus Größe, Alter, Geschlecht (Mifflin-St Jeor)',
+    proWoche, faktor, bedarf: rund50(bedarf), von, bis, ziel: p.ziel, eiweiss: [Math.round(w * 1.6 / 5) * 5, Math.round(w * 2 / 5) * 5],
+    waage: letzterWert('grundumsatz_waage'), abgleich: abgleich(p.ziel, w) };
+}
+// Vergleicht Gewicht/Taille der letzten ~5 Wochen mit dem Ziel
+function abgleich(ziel, gewicht) {
+  const reihe = feld => S.koerper.filter(k => k[feld] != null && tageSeit(k.datum) <= 35).map(k => ({ d: k.datum, v: Number(k[feld]) }));
+  const trend = feld => { const r = reihe(feld); if (r.length < 2) return null; const neu = r[0], alt = r[r.length - 1];
+    const tage = tageSeit(alt.d) - tageSeit(neu.d); return tage >= 14 ? { proWoche: (neu.v - alt.v) / (tage / 7), gesamt: neu.v - alt.v, tage } : null; };
+  const g = trend('gewicht_kg'), t = trend('taille_cm');
+  if (!g) return { text: 'Für einen Abgleich brauche ich mindestens zwei Messungen im Abstand von 2 Wochen (innerhalb der letzten 5 Wochen).', typ: 'info' };
+  const gw = `${g.proWoche > 0 ? '+' : ''}${fmt(Math.round(g.proWoche * 100) / 100)} kg/Woche`;
+  const tt = t ? `, Taille ${t.gesamt > 0 ? '+' : ''}${fmt(Math.round(t.gesamt * 10) / 10)} cm` : '';
+  const zusatz = ` (${gw}${tt} in ${g.tage} Tagen)`;
+  if (ziel === 'abnehmen') {
+    if (g.proWoche < -0.01 * gewicht) return { typ: 'warn', text: 'Du nimmst sehr schnell ab – etwas mehr essen, damit die Muskeln erhalten bleiben' + zusatz };
+    if (g.proWoche > -0.1) {
+      if (t && t.gesamt <= -1) return { typ: 'gut', text: 'Gewicht kaum verändert, aber die Taille sinkt – vermutlich Fett weg, Muskeln dazu. Weiter so' + zusatz };
+      return { typ: 'warn', text: 'Gewicht sinkt kaum – wenn das so bleibt, etwa 150–200 kcal weniger' + zusatz };
+    }
+    return { typ: 'gut', text: 'Im Plan' + zusatz };
+  }
+  if (ziel === 'aufbauen') {
+    if (g.proWoche > 0.5 || (t && t.gesamt >= 1.5)) return { typ: 'warn', text: 'Gewicht bzw. Taille steigen recht schnell – etwas weniger, etwa 150 kcal' + zusatz };
+    if (g.proWoche < 0.05) return { typ: 'warn', text: 'Gewicht steigt kaum – für Muskelaufbau etwa 150 kcal mehr' + zusatz };
+    return { typ: 'gut', text: 'Im Plan' + zusatz };
+  }
+  if (t && t.gesamt >= 1.5) return { typ: 'warn', text: 'Die Taille steigt – etwa 150 kcal weniger' + zusatz };
+  if (g.proWoche > 0.25) return { typ: 'warn', text: 'Gewicht steigt – etwa 150 kcal weniger' + zusatz };
+  if (g.proWoche < -0.25) return { typ: 'warn', text: 'Gewicht sinkt – wenn das nicht gewollt ist, etwa 150 kcal mehr' + zusatz };
+  return { typ: 'gut', text: 'Stabil' + zusatz };
+}
+
 function renderKoerper() {
   const l = S.koerper[0], vor = S.koerper[1];
   let delta = '';
@@ -754,31 +967,63 @@ function renderKoerper() {
     delta = ` · Gewicht seit ${fmtDatum(vor.datum)}: ${d > 0 ? '+' : ''}${fmt(d)} kg`;
   }
   const mitCharts = S.koerper.length > 1 && window.Chart;
+  const anzahl = feld => S.koerper.filter(k => k[feld] != null).length;
+  const zeigeUmfang = mitCharts && (anzahl('taille_cm') > 1 || anzahl('huefte_cm') > 1), zeigeArm = mitCharts && anzahl('oberarm_cm') > 1;
+  const p = S.profil, profilOk = p?.geschlecht && p?.geburtsjahr && p?.groesse_cm;
+  const ein = profilOk ? einschaetzung() : [];
+  const kal = profilOk ? kalorien() : null;
+  const zielText = { abnehmen: 'Fett abbauen', halten: 'Halten / Muskeln + Fettabbau', aufbauen: 'Muskelaufbau' };
+  const taille = letzterWert('taille_cm');
+  const einschaetzungKarte = !profilOk
+    ? `<div class="card"><b>Einschätzung & Kalorien</b><p class="muted small" style="margin:6px 0 10px">Trag unter <b>Konto</b> Geschlecht, Geburtsjahr und Körpergröße ein – dann siehst du hier, wie deine Werte für dein Alter liegen, und einen Kalorienvorschlag.</p>
+       ${S.updateFehlt ? '<p class="small" style="color:#c0392b">Vorher bitte update-koerper-kardio.sql in Supabase ausführen.</p>' : ''}<button class="ghost block" id="zumKonto">Profil ausfüllen</button></div>`
+    : `<div class="card"><div class="row"><b>Einschätzung</b><span class="muted small">${alterVon(p)} Jahre · ${fmt(Number(p.groesse_cm))} cm</span></div>
+       ${ein.length ? `<table class="ampel">${ein.map(z => `<tr><td><span class="punkt ${z.ampel}"></span>${z.name}</td><td class="wert">${z.wert}</td><td>${z.text}<div class="muted small">${z.richt}</div></td></tr>`).join('')}</table>`
+         : '<p class="muted small">Noch keine passenden Messwerte. Trag Gewicht, Körperfett und Taille ein.</p>'}
+       ${!taille ? '<p class="muted small" style="margin:8px 0 0">Tipp: Miss zusätzlich den Taillenumfang mit dem Maßband – er ist verlässlicher als das „innere Fett“ der Waage.</p>' : ''}
+       <p class="muted small" style="margin:8px 0 0">Allgemeine Richtwerte, keine medizinische Beurteilung.</p></div>`;
+  const kalorienKarte = !profilOk ? '' : !kal
+    ? `<div class="card"><b>Kalorienvorschlag</b><p class="muted small" style="margin:6px 0 0">Trag eine Messung mit Gewicht ein, dann rechne ich deinen Bedarf aus.</p></div>`
+    : `<div class="card"><div class="row"><b>Kalorienvorschlag</b><span class="muted small">Ziel: ${kal.ziel ? zielText[kal.ziel] : '<a href="#" id="zielWaehlen">wählen</a>'}</span></div>
+       <div class="kcal-gross">${kal.von === kal.bis ? fmt(kal.von) : `${fmt(kal.von)}–${fmt(kal.bis)}`} <span>kcal pro Tag</span></div>
+       <div class="small">Eiweiß: <b>${kal.eiweiss[0]}–${kal.eiweiss[1]} g</b> pro Tag</div>
+       ${kal.abgleich ? `<div class="abgleich ${kal.abgleich.typ}">${esc(kal.abgleich.text)}</div>` : ''}
+       <details class="small" style="margin-top:8px"><summary class="muted">So ist gerechnet</summary>
+         <div class="muted" style="margin-top:6px">Grundumsatz ca. <b>${fmt(kal.bmr)} kcal</b> – ${kal.formel}${kal.waage ? `; deine Waage sagt ${fmt(kal.waage.wert)} kcal` : ''}.<br>
+         Aktivität: ${fmt(Math.round(kal.proWoche * 10) / 10)} Trainingstage pro Woche (letzte 4 Wochen) → Faktor ${fmt(kal.faktor)}.<br>
+         Tagesbedarf ca. <b>${fmt(kal.bedarf)} kcal</b>${kal.ziel === 'abnehmen' ? ', minus 300–500 kcal' : kal.ziel === 'aufbauen' ? ', plus 200–300 kcal' : ''}.<br>
+         Formeln liefern Schätzungen (±10 %). Der Abgleich mit Gewicht und Taille zeigt mit der Zeit, wo du wirklich liegst. Keine Ernährungsberatung.</div></details></div>`;
   setApp(`<button class="primary block" id="neuK">+ Messung eintragen</button>
     ${l ? `<div class="card stats">
       <div><span>Gewicht</span><b>${fmt(l.gewicht_kg)}</b><span>kg</span></div>
       <div><span>Muskel</span><b>${fmt(l.muskel_pct)}</b><span>%</span></div>
       <div><span>Fett</span><b>${fmt(l.fett_pct)}</b><span>%</span></div>
-      <div><span>Inneres Fett</span><b>${fmt(l.viszeral_fett)}</b><span>Level</span></div>
+      <div><span>Taille</span><b>${taille ? fmt(taille.wert) : '–'}</b><span>cm</span></div>
       <div class="full muted small">Stand ${fmtDatum(l.datum)}${delta}</div></div>` : '<div class="card empty muted">Noch keine Messungen.</div>'}
+    ${einschaetzungKarte}
+    ${kalorienKarte}
     ${mitCharts ? `<div class="card"><div class="chartbox"><canvas id="kc1"></canvas></div></div>
       <div class="card"><div class="chartbox"><canvas id="kc2"></canvas></div></div>
+      ${zeigeUmfang ? '<div class="card"><div class="chartbox"><canvas id="kc4"></canvas></div></div>' : ''}
+      ${zeigeArm ? '<div class="card"><div class="chartbox"><canvas id="kc5"></canvas></div></div>' : ''}
       <div class="card"><div class="chartbox"><canvas id="kc3"></canvas></div></div>` : ''}
     ${S.koerper.length ? `<div class="card list">${S.koerper.map(k => `<div class="item" data-id="${k.id}"><div><b>${fmtDatum(k.datum)}</b>
-      <div class="muted small">${fmt(k.gewicht_kg)} kg · Muskel ${fmt(k.muskel_pct)} % · Fett ${fmt(k.fett_pct)} % · Inneres Fett ${fmt(k.viszeral_fett)}</div>
+      <div class="muted small">${[k.gewicht_kg != null ? `${fmt(k.gewicht_kg)} kg` : '', k.muskel_pct != null ? `Muskel ${fmt(k.muskel_pct)} %` : '', k.fett_pct != null ? `Fett ${fmt(k.fett_pct)} %` : '',
+        k.viszeral_fett != null ? `Inneres Fett ${fmt(k.viszeral_fett)}` : '', k.taille_cm != null ? `Taille ${fmt(k.taille_cm)} cm` : '', k.huefte_cm != null ? `Hüfte ${fmt(k.huefte_cm)} cm` : '',
+        k.oberarm_cm != null ? `Oberarm ${fmt(k.oberarm_cm)} cm` : '', k.grundumsatz_waage != null ? `Grundumsatz ${fmt(k.grundumsatz_waage)} kcal` : ''].filter(Boolean).join(' · ')}</div>
       ${k.notiz ? `<div class="muted small">${esc(k.notiz)}</div>` : ''}</div><button class="ghost small">Bearbeiten</button></div>`).join('')}</div>` : ''}`);
   $('#neuK').onclick = () => koerperForm();
+  $('#zumKonto')?.addEventListener('click', kontoDlg);
+  $('#zielWaehlen')?.addEventListener('click', ev => { ev.preventDefault(); kontoDlg(); });
   app.querySelectorAll('.list .item').forEach(el => el.querySelector('button').onclick = () => koerperForm(S.koerper.find(x => x.id === el.dataset.id)));
   if (mitCharts) {
     const asc = [...S.koerper].reverse(), labels = asc.map(k => fmtDatum(k.datum));
-    linienChart($('#kc1'), labels, [{ label: 'Gewicht (kg)', data: asc.map(k => k.gewicht_kg == null ? null : Number(k.gewicht_kg)) }]);
-    linienChart($('#kc2'), labels, [
-      { label: 'Muskel %', data: asc.map(k => k.muskel_pct == null ? null : Number(k.muskel_pct)) },
-      { label: 'Fett %', data: asc.map(k => k.fett_pct == null ? null : Number(k.fett_pct)) }
-    ]);
-    linienChart($('#kc3'), labels, [
-      { label: 'Inneres Fett (Level)', tension: 0, data: asc.map(k => k.viszeral_fett == null ? null : Number(k.viszeral_fett)) }
-    ], 2, { precision: 0 });
+    const reihe = feld => asc.map(k => k[feld] == null ? null : Number(k[feld]));
+    linienChart($('#kc1'), labels, [{ label: 'Gewicht (kg)', data: reihe('gewicht_kg') }]);
+    linienChart($('#kc2'), labels, [{ label: 'Muskel %', data: reihe('muskel_pct') }, { label: 'Fett %', data: reihe('fett_pct') }]);
+    if (zeigeUmfang) linienChart($('#kc4'), labels, [{ label: 'Taille (cm)', data: reihe('taille_cm') }, ...(anzahl('huefte_cm') ? [{ label: 'Hüfte (cm)', data: reihe('huefte_cm') }] : [])]);
+    if (zeigeArm) linienChart($('#kc5'), labels, [{ label: 'Oberarm (cm)', data: reihe('oberarm_cm') }], 3);
+    linienChart($('#kc3'), labels, [{ label: 'Inneres Fett (Level, Waage)', tension: 0, data: reihe('viszeral_fett') }], 2, { precision: 0 });
   }
 }
 
@@ -788,24 +1033,35 @@ function koerperForm(k) {
   oeffneDlg(`<form id="kF" class="form">
     <h2>${k ? 'Messung bearbeiten' : 'Neue Messung'}</h2>
     <label>Datum<input type="date" name="datum" value="${d.datum || heute()}" required></label>
+    <div class="abschnitt">Waage</div>
     <div class="grid2">
       <label>Gewicht (kg)<input name="gew" inputmode="decimal" value="${v(d.gewicht_kg)}"></label>
       <label>Muskel (%)<input name="mus" inputmode="decimal" value="${v(d.muskel_pct)}"></label>
       <label>Fett (%)<input name="fett" inputmode="decimal" value="${v(d.fett_pct)}"></label>
       <label>Inneres Fett (Level)<input name="visz" inputmode="decimal" value="${v(d.viszeral_fett)}"></label>
+      <label>Grundumsatz (kcal)<input name="bmr" inputmode="decimal" value="${v(d.grundumsatz_waage)}" placeholder="falls angezeigt"></label>
     </div>
+    <div class="abschnitt">Maßband (cm)</div>
+    <div class="grid2">
+      <label>Taille<input name="taille" inputmode="decimal" value="${v(d.taille_cm)}" placeholder="Mitte Rippe–Hüftknochen"></label>
+      <label>Hüfte<input name="huefte" inputmode="decimal" value="${v(d.huefte_cm)}" placeholder="optional"></label>
+      <label>Oberarm<input name="arm" inputmode="decimal" value="${v(d.oberarm_cm)}" placeholder="optional"></label>
+    </div>
+    <p class="muted small" style="margin:6px 0 0">Alle Felder optional. Am besten morgens nüchtern messen, Bauch nicht einziehen.</p>
     <label>Notiz<input name="notiz" value="${esc(d.notiz)}" placeholder="optional, z. B. morgens nüchtern"></label>
     <div class="actions">${k ? '<button type="button" class="ghost danger" id="delK">Löschen</button><span class="spacer"></span>' : ''}
       <button type="button" class="ghost" data-close>Abbrechen</button><button class="primary" type="submit">Speichern</button></div>
   </form>`);
   $('#kF').onsubmit = async ev => {
     ev.preventDefault(); const f = ev.target;
-    const row = { datum: f.datum.value, gewicht_kg: num(f.gew.value), muskel_pct: num(f.mus.value), fett_pct: num(f.fett.value), viszeral_fett: num(f.visz.value), notiz: f.notiz.value.trim() || null };
-    const werte = [row.gewicht_kg, row.muskel_pct, row.fett_pct, row.viszeral_fett];
+    const row = { datum: f.datum.value, gewicht_kg: num(f.gew.value), muskel_pct: num(f.mus.value), fett_pct: num(f.fett.value), viszeral_fett: num(f.visz.value),
+      grundumsatz_waage: num(f.bmr.value), taille_cm: num(f.taille.value), huefte_cm: num(f.huefte.value), oberarm_cm: num(f.arm.value), notiz: f.notiz.value.trim() || null };
+    const werte = [row.gewicht_kg, row.muskel_pct, row.fett_pct, row.viszeral_fett, row.grundumsatz_waage, row.taille_cm, row.huefte_cm, row.oberarm_cm];
     if (werte.every(x => x == null)) return toast('Bitte mindestens einen Wert eintragen', true);
     if (werte.some(x => x != null && isNaN(x))) return toast('Bitte nur Zahlen eintragen', true);
-    if (k) Object.assign(k, await q(sb.from('koerperwerte').update(row).eq('id', k.id).select().single()));
-    else S.koerper.push(await q(sb.from('koerperwerte').insert(row).select().single()));
+    const res = k ? await sb.from('koerperwerte').update(row).eq('id', k.id).select().single() : await sb.from('koerperwerte').insert(row).select().single();
+    if (res.error) return toast(/taille|huefte|oberarm|grundumsatz/i.test(res.error.message) ? 'Datenbank-Update fehlt: bitte update-koerper-kardio.sql in Supabase ausführen' : res.error.message, true);
+    if (k) Object.assign(k, res.data); else S.koerper.push(res.data);
     sortK(); dlg.close(); toast('Gespeichert'); render();
   };
   if (k) $('#delK').onclick = async () => {

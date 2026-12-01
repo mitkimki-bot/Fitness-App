@@ -92,6 +92,9 @@ table.ampel td:first-child{white-space:nowrap}
 .abgleich{margin-top:8px;padding:8px 10px;border-radius:10px;font-size:14px;background:var(--soft);border-left:3px solid var(--c3)}
 .abgleich.gut{border-left-color:var(--good)}.abgleich.warn{border-left-color:var(--warn)}
 details summary{cursor:pointer}
+.trend{display:block;font-style:normal;font-size:12px;font-weight:600;margin-top:2px;color:var(--muted)}
+.trend.gut{color:#2e9e4f}.trend.schlecht{color:#c2410c}
+pre.vorschau{white-space:pre-wrap;word-break:break-word;font-size:11.5px;line-height:1.45;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;max-height:52vh;overflow:auto;margin:0}
 .gruppe{margin:22px 2px 4px;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
 .stepper{display:flex;align-items:center;gap:14px}
 .stepper button{width:40px;height:40px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:20px}
@@ -422,8 +425,11 @@ function kontoDlg() {
     <button class="ghost block" type="submit" style="margin-top:10px">Profil speichern</button>
     </form>
     <form id="pwF" class="form">
-    <h2 style="font-size:16px;margin-top:18px">Trainingsdaten exportieren</h2>
-    <p class="muted small" style="margin:0 0 8px">CSV-Datei mit allen Sätzen und Kardio-Einheiten. Körperwerte und Profil sind nicht enthalten.</p>
+    <h2 style="font-size:16px;margin-top:18px">Export fürs Coaching</h2>
+    <p class="muted small" style="margin:0 0 8px">Training mit „Tag X“ statt Datum, Körperwerte nur als Trend (↑ ↓ →) mit Stärke und Ampelfarbe – keine Messwerte, kein Name. Du siehst vorher genau, was drinsteht.</p>
+    <button type="button" class="primary block" id="coachBtn">Vorschau anzeigen</button>
+    <h2 style="font-size:16px;margin-top:18px">Trainingsdaten (CSV)</h2>
+    <p class="muted small" style="margin:0 0 8px">Alle Sätze und Kardio-Einheiten mit Datum, z. B. für Excel. Körperwerte und Profil sind nicht enthalten.</p>
     <button type="button" class="ghost block" id="exportBtn">CSV herunterladen</button>
     <h2 style="font-size:16px;margin-top:18px">Passwort ändern</h2>
     <input type="text" name="u" autocomplete="username" value="${esc(benutzername())}" hidden>
@@ -446,6 +452,7 @@ function kontoDlg() {
     S.profil = res.data; S.updateFehlt = false; toast('Profil gespeichert'); dlg.close(); render();
   };
   $('#exportBtn').onclick = exportCsv;
+  $('#coachBtn').onclick = coachingDlg;
   $('#pwF').onsubmit = async ev => {
     ev.preventDefault(); const f = ev.target, msg = $('#pwMsg'); msg.textContent = '';
     if (f.neu.value !== f.neu2.value) { msg.textContent = 'Die neuen Passwörter stimmen nicht überein.'; return; }
@@ -910,6 +917,116 @@ function einschaetzung() {
   return zeilen;
 }
 
+// ---------- Trends zwischen Messungen (ohne Zahlen) ----------
+// schwelle: darunter gilt „unverändert“ (normale Schwankung) · deutlich: ab hier „deutlich“ · gut: welche Richtung erwünscht ist
+const TREND = {
+  gewicht_kg:    { name: 'Gewicht',      schwelle: 0.3, deutlich: 1.0, gut: () => ({ abnehmen: -1, aufbauen: 1 }[S.profil?.ziel] || 0) },
+  fett_pct:      { name: 'Fett',         schwelle: 0.5, deutlich: 1.5, gut: () => -1 },
+  muskel_pct:    { name: 'Muskel',       schwelle: 0.5, deutlich: 1.5, gut: () => 1 },
+  viszeral_fett: { name: 'Inneres Fett', schwelle: 0.5, deutlich: 2,   gut: () => -1 },
+  taille_cm:     { name: 'Taille',       schwelle: 0.5, deutlich: 1.5, gut: () => -1 },
+  huefte_cm:     { name: 'Hüfte',        schwelle: 0.5, deutlich: 1.5, gut: () => -1 },
+  oberarm_cm:    { name: 'Oberarm',      schwelle: 0.5, deutlich: 1.5, gut: () => 1 },
+};
+// Richtung von „vorher“ nach „jetzt“: { pfeil, staerke, text, bewertung: gut|schlecht|neutral }
+function trendVon(feld, vorher, jetzt) {
+  const t = TREND[feld], d = jetzt - vorher;
+  if (Math.abs(d) < t.schwelle) return { pfeil: '→', staerke: '', text: '→ unverändert', bewertung: 'neutral' };
+  const richtung = d > 0 ? 1 : -1, staerke = Math.abs(d) >= t.deutlich ? 'deutlich' : 'leicht', gut = t.gut();
+  return { pfeil: richtung > 0 ? '↑' : '↓', staerke, text: `${richtung > 0 ? '↑ steigend' : '↓ fallend'} (${staerke})`,
+    bewertung: !gut ? 'neutral' : gut === richtung ? 'gut' : 'schlecht' };
+}
+// Trend des neuesten Werts gegenüber der vorherigen Messung mit diesem Wert
+function letzterTrend(feld) {
+  const r = S.koerper.filter(k => k[feld] != null);
+  return r.length >= 2 ? trendVon(feld, Number(r[1][feld]), Number(r[0][feld])) : null;
+}
+// Ampel für einzelne Werte (gleiche Richtwerte wie in der Einschätzung)
+function ampelFuer(art, k) {
+  const p = S.profil, alter = alterVon(p), sex = p?.geschlecht, gr = p?.groesse_cm ? Number(p.groesse_cm) : null, n = x => x == null ? null : Number(x);
+  if (art === 'fett' && n(k.fett_pct) != null && sex && alter) { const [lo, gut, erh] = fettBereich(sex, alter), v = n(k.fett_pct); return v < lo ? 'gelb' : v <= gut ? 'grün' : v <= erh ? 'gelb' : 'rot'; }
+  if (art === 'taille' && n(k.taille_cm) != null && sex) { const [g1, g2] = sex === 'w' ? [80, 88] : [94, 102], v = n(k.taille_cm); return v < g1 ? 'grün' : v < g2 ? 'gelb' : 'rot'; }
+  if (art === 'whtr' && n(k.taille_cm) != null && gr) { const v = n(k.taille_cm) / gr, g = !alter || alter < 40 ? 0.5 : alter >= 50 ? 0.6 : 0.5 + (alter - 40) / 100; return v < g ? 'grün' : v < 0.6 ? 'gelb' : 'rot'; }
+  if (art === 'whr' && n(k.taille_cm) != null && n(k.huefte_cm) != null && sex) return n(k.taille_cm) / n(k.huefte_cm) <= (sex === 'w' ? 0.85 : 0.9) ? 'grün' : 'rot';
+  if (art === 'bmi' && n(k.gewicht_kg) != null && gr) { const v = n(k.gewicht_kg) / (gr / 100) ** 2; return v < 18.5 ? 'gelb' : v < 25 ? 'grün' : v < 30 ? 'gelb' : 'rot'; }
+  if (art === 'visz' && n(k.viszeral_fett) != null) { const v = n(k.viszeral_fett); return v <= 9 ? 'grün' : v <= 12 ? 'gelb' : 'rot'; }
+  return '–';
+}
+
+// ---------- Export fürs Coaching: ohne Datum, ohne Namen, Körper nur als Trend ----------
+function coachingText() {
+  const alleDaten = [...S.eintraege.map(e => e.datum), ...S.koerper.map(k => k.datum)].sort();
+  if (!alleDaten.length) return null;
+  const start = alleDaten[0], tag = d => Math.round((new Date(d + 'T00:00:00') - new Date(start + 'T00:00:00')) / 86400000);
+  const p = S.profil || {}, alter = alterVon(p);
+  const altersgruppe = alter ? `${Math.floor(alter / 5) * 5}–${Math.floor(alter / 5) * 5 + 4} Jahre` : 'nicht angegeben';
+  const zielText = { abnehmen: 'Fett abbauen', halten: 'Halten / Muskeln + Fettabbau', aufbauen: 'Muskelaufbau' };
+  const zahl = x => x == null ? '' : String(x).replace('.', ',');
+  const zeilen = [
+    'KRAFTBUCH – EXPORT FÜRS COACHING',
+    'Ohne Namen, ohne Kalenderdaten, ohne Notizen. Körperwerte nur als Richtung, keine Messwerte.',
+    `Profil: ${p.geschlecht === 'w' ? 'weiblich' : p.geschlecht === 'm' ? 'männlich' : 'Geschlecht nicht angegeben'}, ${altersgruppe}, Ziel: ${zielText[p.ziel] || 'nicht angegeben'}`,
+    `Zeitachse: Tag 0 = erster Eintrag, heute = Tag ${tag(heute())}`,
+    ''
+  ];
+  const asc = [...S.eintraege].sort((a, b) => a.datum.localeCompare(b.datum) || a.erstellt_am.localeCompare(b.erstellt_am));
+  const kraft = asc.filter(e => !istKardioEintrag(e)), kardio = asc.filter(istKardioEintrag);
+  const name = e => (S.geraete.find(x => x.id === e.geraet_id) || { name: '?' }).name;
+  if (kraft.length) {
+    zeilen.push('TRAINING – KRAFT', 'Tag;Gerät;Gruppe;Satz;kg;Wdh');
+    kraft.forEach(e => { const g = S.geraete.find(x => x.id === e.geraet_id) || {}, w = gewichteVon(e);
+      e.wiederholungen.forEach((r, i) => zeilen.push([tag(e.datum), name(e), GRUPPEN[gruppeVon(g)] || '', i + 1, zahl(w[i]), r].join(';'))); });
+    zeilen.push('');
+  }
+  if (kardio.length) {
+    zeilen.push('TRAINING – KARDIO', 'Tag;Gerät;Dauer_min;Stufe;Distanz_km;kcal;Puls');
+    kardio.forEach(e => zeilen.push([tag(e.datum), name(e), zahl(e.dauer_min), zahl(e.stufe), zahl(e.distanz_km), zahl(e.kcal), e.puls_avg ?? ''].join(';')));
+    zeilen.push('');
+  }
+  const kAsc = [...S.koerper].sort((a, b) => a.datum.localeCompare(b.datum) || String(a.erstellt_am).localeCompare(String(b.erstellt_am)));
+  if (kAsc.length) {
+    const felder = ['gewicht_kg', 'fett_pct', 'muskel_pct', 'viszeral_fett', 'taille_cm', 'huefte_cm', 'oberarm_cm'];
+    const vorher = {};
+    zeilen.push('KÖRPER – TRENDS (Vergleich zur vorherigen Messung dieses Werts; „→“ = Änderung kleiner als normale Schwankung)',
+      'Tag;Gewicht;BMI-Ampel;Fett;Fett-Ampel;Muskel;Inneres Fett;Inneres-Fett-Ampel;Taille;Taille-Ampel;Taille÷Größe-Ampel;Hüfte;Taille÷Hüfte-Ampel;Oberarm');
+    kAsc.forEach(k => {
+      const t = {};
+      felder.forEach(f => { if (k[f] == null) t[f] = '–'; else { t[f] = vorher[f] == null ? 'Start' : trendVon(f, vorher[f], Number(k[f])).text; vorher[f] = Number(k[f]); } });
+      zeilen.push([tag(k.datum), t.gewicht_kg, ampelFuer('bmi', k), t.fett_pct, ampelFuer('fett', k), t.muskel_pct, t.viszeral_fett, ampelFuer('visz', k),
+        t.taille_cm, ampelFuer('taille', k), ampelFuer('whtr', k), t.huefte_cm, ampelFuer('whr', k), t.oberarm_cm].join(';'));
+    });
+    // Summenzeilen: langsame Veränderungen werden erst über mehrere Messungen sichtbar
+    const summe = (label, filter) => zeilen.push([label, ...['gewicht_kg', '', 'fett_pct', '', 'muskel_pct', 'viszeral_fett', '', 'taille_cm', '', '', 'huefte_cm', '', 'oberarm_cm'].map(f => {
+      if (!f) return '';
+      const r = kAsc.filter(k => k[f] != null && filter(k));
+      return r.length < 2 ? '–' : trendVon(f, Number(r[0][f]), Number(r[r.length - 1][f])).text;
+    })].join(';'));
+    summe('Gesamt seit Tag 0', () => true);
+    summe('Letzte 4 Wochen', k => tageSeit(k.datum) <= 28);
+    zeilen.push('', 'Schwellen für „unverändert“: Gewicht ±0,3 kg · Fett/Muskel ±0,5 %-Punkte · Umfänge ±0,5 cm · inneres Fett ±0,5. „deutlich“ ab 1 kg / 1,5 %-Punkte / 1,5 cm / 2 Level.');
+  }
+  return zeilen.join('\n');
+}
+function coachingDlg() {
+  const text = coachingText();
+  if (!text) return toast('Noch keine Daten zum Exportieren', true);
+  oeffneDlg(`<h2>Export fürs Coaching</h2>
+    <p class="muted small" style="margin:0 0 8px">Genau dieser Text geht an Claude – nichts sonst. Kopieren und in den Chat einfügen, oder als Datei herunterladen und anhängen.</p>
+    <pre class="vorschau">${esc(text)}</pre>
+    <div class="actions"><button type="button" class="ghost" data-close>Schließen</button>
+      <button type="button" class="ghost" id="coachKopieren">Kopieren</button><button type="button" class="primary" id="coachLaden">Herunterladen</button></div>`);
+  $('#coachKopieren').onclick = async () => {
+    try { await navigator.clipboard.writeText(text); toast('Kopiert – jetzt im Chat einfügen'); }
+    catch { toast('Kopieren nicht möglich – bitte „Herunterladen“ nutzen', true); }
+  };
+  $('#coachLaden').onclick = () => {
+    const url = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/plain;charset=utf-8' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: 'kraftbuch-coaching.txt' });
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+    toast('Datei heruntergeladen');
+  };
+}
+
 // ---------- Kalorienvorschlag ----------
 const rund50 = x => Math.round(x / 50) * 50;
 function kalorien() {
@@ -995,10 +1112,10 @@ function renderKoerper() {
          Formeln liefern Schätzungen (±10 %). Der Abgleich mit Gewicht und Taille zeigt mit der Zeit, wo du wirklich liegst. Keine Ernährungsberatung.</div></details></div>`;
   setApp(`<button class="primary block" id="neuK">+ Messung eintragen</button>
     ${l ? `<div class="card stats">
-      <div><span>Gewicht</span><b>${fmt(l.gewicht_kg)}</b><span>kg</span></div>
-      <div><span>Muskel</span><b>${fmt(l.muskel_pct)}</b><span>%</span></div>
-      <div><span>Fett</span><b>${fmt(l.fett_pct)}</b><span>%</span></div>
-      <div><span>Taille</span><b>${taille ? fmt(taille.wert) : '–'}</b><span>cm</span></div>
+      ${[['gewicht_kg', 'Gewicht', 'kg'], ['muskel_pct', 'Muskel', '%'], ['fett_pct', 'Fett', '%'], ['taille_cm', 'Taille', 'cm']].map(([f, n, e]) => {
+        const lw = letzterWert(f), tr = letzterTrend(f);
+        return `<div><span>${n}</span><b>${lw ? fmt(lw.wert) : '–'}</b><span>${e}</span>${tr ? `<i class="trend ${tr.bewertung}" title="${tr.text}">${tr.pfeil}${tr.staerke ? ' ' + tr.staerke : ''}</i>` : ''}</div>`;
+      }).join('')}
       <div class="full muted small">Stand ${fmtDatum(l.datum)}${delta}</div></div>` : '<div class="card empty muted">Noch keine Messungen.</div>'}
     ${einschaetzungKarte}
     ${kalorienKarte}

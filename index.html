@@ -1047,32 +1047,65 @@ function kalorien() {
     proWoche, faktor, bedarf: rund50(bedarf), von, bis, ziel: p.ziel, eiweiss: [Math.round(w * 1.6 / 5) * 5, Math.round(w * 2 / 5) * 5],
     waage: letzterWert('grundumsatz_waage'), abgleich: abgleich(p.ziel, w) };
 }
-// Vergleicht Gewicht/Taille der letzten ~5 Wochen mit dem Ziel
-function abgleich(ziel, gewicht) {
-  const reihe = feld => S.koerper.filter(k => k[feld] != null && tageSeit(k.datum) <= 35).map(k => ({ d: k.datum, v: Number(k[feld]) }));
-  const trend = feld => { const r = reihe(feld); if (r.length < 2) return null; const neu = r[0], alt = r[r.length - 1];
-    const tage = tageSeit(alt.d) - tageSeit(neu.d); return tage >= 14 ? { proWoche: (neu.v - alt.v) / (tage / 7), gesamt: neu.v - alt.v, tage } : null; };
-  const g = trend('gewicht_kg'), t = trend('taille_cm');
-  if (!g) return { text: 'Für einen Abgleich brauche ich mindestens zwei Messungen im Abstand von 2 Wochen (innerhalb der letzten 5 Wochen).', typ: 'info' };
-  const gw = `${g.proWoche > 0 ? '+' : ''}${fmt(Math.round(g.proWoche * 100) / 100)} kg/Woche`;
-  const tt = t ? `, Taille ${t.gesamt > 0 ? '+' : ''}${fmt(Math.round(t.gesamt * 10) / 10)} cm` : '';
-  const zusatz = ` (${gw}${tt} in ${g.tage} Tagen)`;
-  if (ziel === 'abnehmen') {
-    if (g.proWoche < -0.01 * gewicht) return { typ: 'warn', text: 'Du nimmst sehr schnell ab – etwas mehr essen, damit die Muskeln erhalten bleiben' + zusatz };
-    if (g.proWoche > -0.1) {
-      if (t && t.gesamt <= -1) return { typ: 'gut', text: 'Gewicht kaum verändert, aber die Taille sinkt – vermutlich Fett weg, Muskeln dazu. Weiter so' + zusatz };
-      return { typ: 'warn', text: 'Gewicht sinkt kaum – wenn das so bleibt, etwa 150–200 kcal weniger' + zusatz };
+// ---------- Abgleich: Gewicht, Taille und Kraft der letzten Wochen mit dem Ziel ----------
+// Trendlinie (lineare Regression) über alle Messungen statt nur erste/letzte → einzelne Ausreißer zählen weniger
+function trendLinie(feld, tageMax = 42) {
+  const r = S.koerper.filter(k => k[feld] != null && tageSeit(k.datum) <= tageMax).map(k => ({ x: -tageSeit(k.datum), y: Number(k[feld]) }));
+  if (r.length < 2) return null;
+  const span = Math.max(...r.map(p => p.x)) - Math.min(...r.map(p => p.x));
+  if (span < 14) return null;
+  const mx = r.reduce((a, p) => a + p.x, 0) / r.length, my = r.reduce((a, p) => a + p.y, 0) / r.length;
+  const sxx = r.reduce((a, p) => a + (p.x - mx) ** 2, 0), sxy = r.reduce((a, p) => a + (p.x - mx) * (p.y - my), 0);
+  const proTag = sxx ? sxy / sxx : 0;
+  return { proWoche: proTag * 7, gesamt: proTag * span, tage: span, n: r.length };
+}
+// Kraftentwicklung: geschätztes Maximum (kg × (1 + Wdh/30)) je Gerät, letzte 3 Wochen gegen die 3 Wochen davor
+function kraftTrend() {
+  const bestes = (gid, von, bis) => {
+    let max = 0;
+    for (const e of S.eintraege) {
+      if (e.geraet_id !== gid || istKardioEintrag(e)) continue;
+      const t = tageSeit(e.datum); if (t < von || t > bis) continue;
+      const w = gewichteVon(e); e.wiederholungen.forEach((r, i) => { if (r > 0 && w[i] > 0) max = Math.max(max, w[i] * (1 + r / 30)); });
     }
-    return { typ: 'gut', text: 'Im Plan' + zusatz };
+    return max;
+  };
+  const aenderungen = S.geraete.filter(g => !istKardio(g) && mein(g.id)).map(g => {
+    const neu = bestes(g.id, 0, 21), alt = bestes(g.id, 22, 42);
+    return neu && alt ? neu / alt - 1 : null;
+  }).filter(x => x != null).sort((a, b) => a - b);
+  if (aenderungen.length < 3) return null;
+  const median = aenderungen[Math.floor(aenderungen.length / 2)];
+  return { median, geraete: aenderungen.length, richtung: median > 0.02 ? 'steigt' : median < -0.03 ? 'faellt' : 'stabil' };
+}
+function abgleich(ziel, gewicht) {
+  const g = trendLinie('gewicht_kg'), t = trendLinie('taille_cm'), k = kraftTrend();
+  if (!g || g.n < 3) return { typ: 'info', text: 'Für einen verlässlichen Abgleich brauche ich mindestens 3 Gewichtsmessungen über 2+ Wochen (letzte 6 Wochen). Am besten 2–3× pro Woche morgens nüchtern wiegen.' };
+  const pct = g.proWoche / gewicht * 100;   // % des Körpergewichts pro Woche
+  const r1 = x => fmt(Math.round(x * 10) / 10), r2 = x => fmt(Math.round(x * 100) / 100), vz = x => x > 0 ? '+' : '';
+  const kraftText = !k ? '' : k.richtung === 'steigt' ? `, Kraft ↑ (${k.geraete} Geräte)` : k.richtung === 'faellt' ? `, Kraft ↓ (${k.geraete} Geräte)` : `, Kraft stabil (${k.geraete} Geräte)`;
+  const zusatz = ` (Trend aus ${g.n} Messungen: ${vz(g.proWoche)}${r2(g.proWoche)} kg/Woche${t ? `, Taille ${vz(t.gesamt)}${r1(t.gesamt)} cm` : ''} in ${g.tage} Tagen${kraftText})`;
+  const kraftOk = !k || k.richtung !== 'faellt';
+  if (ziel === 'abnehmen') {
+    if (pct < -1) return kraftOk && k
+      ? { typ: 'gut', text: 'Du nimmst schnell ab, aber deine Kraft hält bzw. steigt – die Muskeln bleiben offenbar erhalten. Weiter so und beobachten; nur wenn die Kraft nachlässt, etwa 150–200 kcal mehr' + zusatz }
+      : { typ: 'warn', text: k ? 'Du nimmst schnell ab und die Kraft lässt nach – etwa 150–200 kcal mehr essen, damit die Muskeln erhalten bleiben' + zusatz
+                               : 'Du nimmst schnell ab – achte auf deine Kraft im Studio; lässt sie nach, etwa 150–200 kcal mehr' + zusatz };
+    if (pct > -0.1) {
+      if (t && t.gesamt <= -1) return { typ: 'gut', text: 'Gewicht kaum verändert, aber die Taille sinkt – vermutlich Fett weg, Muskeln dazu. Weiter so' + zusatz };
+      return { typ: 'warn', text: 'Gewicht sinkt kaum – wenn das 2–3 Wochen so bleibt, etwa 150–200 kcal weniger' + zusatz };
+    }
+    return { typ: kraftOk ? 'gut' : 'warn', text: (kraftOk ? 'Im Plan' : 'Tempo passt, aber die Kraft lässt nach – auf Eiweiß und Schlaf achten, evtl. 100–150 kcal mehr') + zusatz };
   }
   if (ziel === 'aufbauen') {
-    if (g.proWoche > 0.5 || (t && t.gesamt >= 1.5)) return { typ: 'warn', text: 'Gewicht bzw. Taille steigen recht schnell – etwas weniger, etwa 150 kcal' + zusatz };
-    if (g.proWoche < 0.05) return { typ: 'warn', text: 'Gewicht steigt kaum – für Muskelaufbau etwa 150 kcal mehr' + zusatz };
-    return { typ: 'gut', text: 'Im Plan' + zusatz };
+    // Ziel: etwa +0,25–0,5 % des Körpergewichts pro Woche
+    if (pct > 0.75 || (t && t.gesamt >= 1.5)) return { typ: 'warn', text: 'Gewicht bzw. Taille steigen recht schnell – da kommt auch Fett dazu; etwa 150 kcal weniger' + zusatz };
+    if (pct < 0.1) return { typ: 'warn', text: 'Gewicht steigt kaum – für Muskelaufbau etwa 150–200 kcal mehr, vor allem Kohlenhydrate rund ums Training' + zusatz };
+    return { typ: kraftOk ? 'gut' : 'warn', text: (kraftOk ? 'Im Plan' : 'Gewicht steigt, aber die Kraft nicht – Training steigern, Schlaf und Eiweiß prüfen') + zusatz };
   }
   if (t && t.gesamt >= 1.5) return { typ: 'warn', text: 'Die Taille steigt – etwa 150 kcal weniger' + zusatz };
-  if (g.proWoche > 0.25) return { typ: 'warn', text: 'Gewicht steigt – etwa 150 kcal weniger' + zusatz };
-  if (g.proWoche < -0.25) return { typ: 'warn', text: 'Gewicht sinkt – wenn das nicht gewollt ist, etwa 150 kcal mehr' + zusatz };
+  if (pct > 0.3) return { typ: 'warn', text: 'Gewicht steigt – etwa 150 kcal weniger' + zusatz };
+  if (pct < -0.3) return { typ: kraftOk ? 'gut' : 'warn', text: (kraftOk ? 'Gewicht sinkt bei stabiler Kraft – wenn das nicht gewollt ist, etwa 150 kcal mehr' : 'Gewicht und Kraft sinken – etwa 150–200 kcal mehr') + zusatz };
   return { typ: 'gut', text: 'Stabil' + zusatz };
 }
 
@@ -1109,7 +1142,7 @@ function renderKoerper() {
          <div class="muted" style="margin-top:6px">Grundumsatz ca. <b>${fmt(kal.bmr)} kcal</b> – ${kal.formel}${kal.waage ? `; deine Waage sagt ${fmt(kal.waage.wert)} kcal` : ''}.<br>
          Aktivität: ${fmt(Math.round(kal.proWoche * 10) / 10)} Trainingstage pro Woche (letzte 4 Wochen) → Faktor ${fmt(kal.faktor)}.<br>
          Tagesbedarf ca. <b>${fmt(kal.bedarf)} kcal</b>${kal.ziel === 'abnehmen' ? ', minus 300–500 kcal' : kal.ziel === 'aufbauen' ? ', plus 200–300 kcal' : ''}.<br>
-         Formeln liefern Schätzungen (±10 %). Der Abgleich mit Gewicht und Taille zeigt mit der Zeit, wo du wirklich liegst. Keine Ernährungsberatung.</div></details></div>`;
+         Formeln liefern Schätzungen (±10 %). Der Abgleich (Trendlinie aus Gewicht und Taille, dazu deine Kraftentwicklung) zeigt mit der Zeit, wo du wirklich liegst. Keine Ernährungsberatung.</div></details></div>`;
   setApp(`<button class="primary block" id="neuK">+ Messung eintragen</button>
     ${l ? `<div class="card stats">
       ${[['gewicht_kg', 'Gewicht', 'kg'], ['muskel_pct', 'Muskel', '%'], ['fett_pct', 'Fett', '%'], ['taille_cm', 'Taille', 'cm']].map(([f, n, e]) => {
